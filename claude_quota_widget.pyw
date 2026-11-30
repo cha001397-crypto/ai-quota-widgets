@@ -101,6 +101,7 @@ DEFAULT_CONFIG = {
     "theme": "dark",
     "show_used": False,
     "exit_with_claude": True,
+    "follow_claude_monitor": True,
 }
 
 
@@ -267,17 +268,109 @@ def apply_win11_rounded_corners(root: tk.Tk) -> None:
         pass
 
 
-def get_work_area() -> Tuple[int, int, int, int]:
-    """Return primary monitor work area (left, top, right, bottom) excluding taskbar."""
+Rect = Tuple[int, int, int, int]  # (left, top, right, bottom)
+
+MONITOR_DEFAULTTONULL = 0
+MONITOR_DEFAULTTOPRIMARY = 1
+MONITOR_DEFAULTTONEAREST = 2
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def _user32():
+    u32 = ctypes.windll.user32
+    u32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    u32.MonitorFromPoint.restype = ctypes.c_void_p
+    u32.MonitorFromWindow.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    u32.MonitorFromWindow.restype = ctypes.c_void_p
+    u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
+    u32.GetMonitorInfoW.restype = wintypes.BOOL
+    return u32
+
+
+def _monitor_work_rect(hmon: Optional[int]) -> Optional[Rect]:
+    if not hmon:
+        return None
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(MONITORINFO)
+    if not _user32().GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(info)):
+        return None
+    r = info.rcWork
+    return r.left, r.top, r.right, r.bottom
+
+
+def get_work_area(x: Optional[int] = None, y: Optional[int] = None) -> Rect:
+    """(x, y)가 속한(없으면 가장 가까운) 모니터의 작업 영역. 좌표가 없으면 주 모니터."""
     if os.name == "nt":
         try:
-            rect = wintypes.RECT()
-            SPI_GETWORKAREA = 0x0030
-            if ctypes.windll.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
-                return rect.left, rect.top, rect.right, rect.bottom
+            if x is None or y is None:
+                hmon = _user32().MonitorFromPoint(wintypes.POINT(0, 0), MONITOR_DEFAULTTOPRIMARY)
+            else:
+                hmon = _user32().MonitorFromPoint(wintypes.POINT(int(x), int(y)), MONITOR_DEFAULTTONEAREST)
+            rect = _monitor_work_rect(hmon)
+            if rect:
+                return rect
         except Exception:
             pass
     return 0, 0, 1920, 1040
+
+
+def is_point_on_any_monitor(x: int, y: int) -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        return bool(_user32().MonitorFromPoint(wintypes.POINT(int(x), int(y)), MONITOR_DEFAULTTONULL))
+    except Exception:
+        return True
+
+
+def find_claude_window() -> Optional[int]:
+    """화면에 펼쳐진(최소화 아님) Claude 데스크톱 앱 창 중 가장 위에 있는 창."""
+    if os.name != "nt":
+        return None
+    pids = _snapshot_claude_pids()
+    if not pids:
+        return None
+    u32 = ctypes.windll.user32
+    u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+    u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    u32.IsWindowVisible.restype = wintypes.BOOL
+    u32.IsIconic.argtypes = [ctypes.c_void_p]
+    u32.IsIconic.restype = wintypes.BOOL
+    u32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+    u32.GetWindowRect.restype = wintypes.BOOL
+
+    found: List[int] = []
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_ssize_t)
+
+    def _enum_cb(hwnd: int, _lparam: int) -> bool:
+        pid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+        if pid.value in pids and u32.IsWindowVisible(ctypes.c_void_p(hwnd)) and not u32.IsIconic(ctypes.c_void_p(hwnd)):
+            rect = wintypes.RECT()
+            if u32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+                if (rect.right - rect.left) >= 400 and (rect.bottom - rect.top) >= 300:
+                    found.append(hwnd)
+                    return False  # EnumWindows는 위쪽 창부터 순회
+        return True
+
+    u32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+    return found[0] if found else None
+
+
+def work_area_of_window(hwnd: int) -> Optional[Rect]:
+    try:
+        return _monitor_work_rect(_user32().MonitorFromWindow(ctypes.c_void_p(hwnd), MONITOR_DEFAULTTONEAREST))
+    except Exception:
+        return None
 
 
 def acquire_single_instance_mutex() -> Optional[int]:
@@ -444,28 +537,71 @@ class QuotaWidgetApp:
         self.root.update_idletasks()
         w = self.root.winfo_reqwidth()
         h = self.root.winfo_reqheight()
-        left, top, right, bottom = get_work_area()
 
         x = self.config_data.get("x")
         y = self.config_data.get("y")
-        if x is None or y is None:
-            # Default: bottom-right corner above taskbar with comfortable margin
+        saved_ok = x is not None and y is not None and is_point_on_any_monitor(int(x) + w // 2, int(y) + h // 2)
+
+        claude_area = None
+        if self.config_data.get("follow_claude_monitor", True):
+            hwnd = find_claude_window()
+            claude_area = work_area_of_window(hwnd) if hwnd else None
+
+        if saved_ok:
+            x, y = int(x), int(y)
+            # 저장 위치가 Claude 창과 다른 모니터면 Claude 쪽 모니터로 옮김
+            if claude_area and get_work_area(x + w // 2, y + h // 2) != claude_area:
+                x, y = self._translate_to_area(x, y, w, h, claude_area)
+        else:
+            # 기본: Claude 창이 있는 모니터(없으면 주 모니터)의 오른쪽 아래
+            left, top, right, bottom = claude_area or get_work_area()
             x = right - w - 18
             y = bottom - h - 18
-        else:
-            x = max(left - w + 60, min(int(x), right - 60))
-            y = max(top, min(int(y), bottom - 40))
 
+        x, y = self._clamp_to_area(x, y, w, h, get_work_area(x + w // 2, y + h // 2))
         self.root.geometry(f"+{x}+{y}")
         apply_win11_rounded_corners(self.root)
+
+    @staticmethod
+    def _clamp_to_area(x: int, y: int, w: int, h: int, area: Tuple[int, int, int, int]) -> Tuple[int, int]:
+        left, top, right, bottom = area
+        x = max(left + 6, min(x, right - w - 6))
+        y = max(top + 6, min(y, bottom - h - 6))
+        return x, y
+
+    def _translate_to_area(self, x: int, y: int, w: int, h: int, new_area: Tuple[int, int, int, int]) -> Tuple[int, int]:
+        """현재 모니터의 오른쪽 아래 모서리 기준 간격을 유지한 채 다른 모니터로 옮긴 좌표."""
+        _, _, o_right, o_bottom = get_work_area(x + w // 2, y + h // 2)
+        dx, dy = o_right - x, o_bottom - y
+        _, _, n_right, n_bottom = new_area
+        return self._clamp_to_area(n_right - dx, n_bottom - dy, w, h, new_area)
+
+    def _follow_claude_monitor(self) -> None:
+        """Claude 창이 다른 모니터로 가면 위젯도 그 모니터로 따라감."""
+        if self._hidden or self._drag_origin or not self.config_data.get("follow_claude_monitor", True):
+            return
+        hwnd = find_claude_window()
+        if not hwnd:
+            return
+        claude_area = work_area_of_window(hwnd)
+        self.root.update_idletasks()
+        w, h = self.root.winfo_width(), self.root.winfo_height()
+        x, y = self.root.winfo_x(), self.root.winfo_y()
+        if not claude_area or get_work_area(x + w // 2, y + h // 2) == claude_area:
+            return
+        nx, ny = self._translate_to_area(x, y, w, h, claude_area)
+        self.root.geometry(f"+{nx}+{ny}")
+        self.config_data["x"], self.config_data["y"] = nx, ny
+        self._save_config()
 
     def _keep_in_bounds_after_resize(self) -> None:
         self.root.update_idletasks()
         w = self.root.winfo_reqwidth()
         h = self.root.winfo_reqheight()
-        left, top, right, bottom = get_work_area()
         cur_x = self.root.winfo_x()
         cur_y = self.root.winfo_y()
+        # 위젯이 지금 놓인 모니터 기준으로만 화면 밖으로 나가지 않게 보정
+        left, top, right, bottom = get_work_area(cur_x + w // 2, cur_y + h // 2)
 
         new_x = cur_x
         new_y = cur_y
@@ -546,6 +682,9 @@ class QuotaWidgetApp:
         exit_var = tk.BooleanVar(value=bool(self.config_data.get("exit_with_claude", True)))
         m.add_checkbutton(label="Claude Code 종료 시 함께 종료", variable=exit_var, command=self.toggle_exit_with_claude)
 
+        mon_var = tk.BooleanVar(value=bool(self.config_data.get("follow_claude_monitor", True)))
+        m.add_checkbutton(label="Claude 창이 있는 모니터 따라가기", variable=mon_var, command=self.toggle_follow_monitor)
+
         top_var = tk.BooleanVar(value=bool(self.config_data.get("topmost", True)))
         m.add_checkbutton(label="항상 위 (Always on Top)", variable=top_var, command=self.toggle_topmost)
 
@@ -579,6 +718,7 @@ class QuotaWidgetApp:
             ("---", None, False),
             ("사용량(%)으로 표시", lambda: self.root.after(0, self.toggle_show_used), bool(self.config_data.get("show_used", False))),
             ("Claude Code 종료 시 함께 종료", lambda: self.root.after(0, self.toggle_exit_with_claude), bool(self.config_data.get("exit_with_claude", True))),
+            ("Claude 창이 있는 모니터 따라가기", lambda: self.root.after(0, self.toggle_follow_monitor), bool(self.config_data.get("follow_claude_monitor", True))),
             ("항상 위 (Always on Top)", lambda: self.root.after(0, self.toggle_topmost), bool(self.config_data.get("topmost", True))),
             ("---", None, False),
             ("종료", lambda: self.root.after(0, self.quit_app), False),
@@ -619,6 +759,11 @@ class QuotaWidgetApp:
         self._save_config()
         self._render_layout()
         self._update_tray_tooltip()
+
+    def toggle_follow_monitor(self) -> None:
+        self.config_data["follow_claude_monitor"] = not bool(self.config_data.get("follow_claude_monitor", True))
+        self._save_config()
+        self._follow_claude_monitor()
 
     def toggle_exit_with_claude(self) -> None:
         self.config_data["exit_with_claude"] = not bool(self.config_data.get("exit_with_claude", True))
@@ -1173,6 +1318,7 @@ class QuotaWidgetApp:
             self._check_claude_running(now_ts)
             if self._quitting:
                 return
+            self._follow_claude_monitor()
 
         interval = int(self.config_data.get("interval_sec", 120))
         if interval > 0 and self._next_poll_at > 0 and now_ts >= self._next_poll_at and not self._fetching:
