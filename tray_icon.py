@@ -203,6 +203,7 @@ class WinTrayIcon:
         on_left_click: Callable[[], None],
         menu_provider: Callable[[], List[Tuple[str, Optional[Callable[[], None]], bool]]],
         on_wake: Optional[Callable[[], None]] = None,
+        class_name: str = "AntigravityQuotaTrayWndClass",
     ) -> None:
         self.icon_path = ensure_app_icon(icon_path)
         self._tooltip = tooltip[:127]
@@ -212,7 +213,7 @@ class WinTrayIcon:
         self._hwnd: Optional[int] = None
         self._hicon: Optional[int] = None
         self._hinstance = kernel32.GetModuleHandleW(None)
-        self._class_name = "AntigravityQuotaTrayWndClass"
+        self._class_name = class_name
         self._wndproc_ref = WNDPROC(self._wnd_proc)
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()

@@ -5,3 +5,4 @@ __pycache__/
 *.tmp
 Thumbs.db
 desktop.ini
+claude_config.json

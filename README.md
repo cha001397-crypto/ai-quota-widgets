@@ -20,3 +20,31 @@
   * 항상 위 (Always on Top)
   * **Windows 시작 시 자동 실행** 등록/해제
 * **시스템 트레이 아이콘:** 숨겨져 있어도 트레이 아이콘 클릭으로 언제든 즉시 확인하거나 설정을 변경할 수 있습니다.
+
+---
+
+# Claude Code 한도량 위젯 (`claude_quota_widget.pyw`)
+
+Claude Code(Pro/Max 구독)의 **5시간 한도**와 **주간 한도**를 상시 표시하는 위젯입니다. UI는 위 Antigravity 위젯과 같습니다(미니/상세 모드, 드래그, 트레이, 테마 등).
+
+## 처음 한 번만: Claude Code CLI 로그인
+위젯은 CLI 로그인 정보(`%USERPROFILE%\.claude\.credentials.json`)를 이용해 `/usage`와 같은 공식 API를 조회합니다(메시지를 보내지 않으므로 사용량 소모 없음). 데스크톱 앱은 로그인 정보를 앱 안에 따로 보관하기 때문에 CLI 로그인이 한 번 필요합니다.
+
+1. PowerShell에서 CLI 설치: `irm https://claude.ai/install.ps1 | iex`
+2. `claude` 실행 후 `/login` → 구독 계정으로 로그인 → 종료
+
+토큰이 만료되면 위젯이 자동으로 갱신합니다.
+
+## 자동 실행 / 자동 종료
+* **열림:** `install_claude_hook.py`가 Claude Code의 `SessionStart` 훅(`~/.claude/settings.json`)에 등록되어 있어, Claude Code 세션이 시작되면 위젯이 뜹니다(이미 떠 있으면 하나만 유지).
+* **닫힘:** Claude Code가 모두 꺼지고 15초가 지나면 위젯도 종료됩니다.
+  * 데스크톱 앱은 창이 열려 있거나 최소화된 동안 '실행 중'으로 봅니다(창을 닫고 트레이에만 남아 있으면 종료로 판단).
+  * 터미널에서 실행한 CLI는 프로세스가 있는 동안 '실행 중'입니다.
+* 훅 해제: `python install_claude_hook.py --remove` / 폴더를 옮겼다면 `python install_claude_hook.py`를 다시 실행하세요.
+* 수동 실행: `start_claude_widget.vbs` 더블클릭 (Claude Code가 꺼져 있으면 15초 후 종료됩니다. 계속 띄우려면 메뉴에서 "Claude Code 종료 시 함께 종료"를 끄세요.)
+
+## 표시 내용 및 설정
+* 미니 모드: 5시간 / 주간(전체 모델) 남은 %와 리셋 카운트다운
+* 상세 모드: 위 두 항목 + 주간 Sonnet / Opus 한도(계정에 있을 경우), 리셋 시각
+* 우클릭 메뉴: 새로고침, 갱신 주기(1분/2분/5분/수동), 투명도, 테마, **사용량(%)으로 표시**(`/usage`처럼 "사용한 %"로 보기), Claude Code 종료 시 함께 종료, 항상 위
+* 설정은 `claude_config.json`에 저장됩니다.
