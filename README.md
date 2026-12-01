@@ -3,22 +3,24 @@
 공식 Antigravity CLI (`agy -p "/usage" --output-format json`)를 백그라운드에서 호출해 **토큰 소모 없이** 5시간 한도와 주간 한도를 실시간으로 표시하는 Windows 11 미니 플로팅 위젯입니다.
 
 ## 실행 방법
-* `실행하기.vbs` 또는 `antigravity_quota_widget.pyw`를 더블클릭하면 콘솔 창 없이 바로 실행됩니다.
-* **Windows 시작 시 자동 실행** + **Antigravity 실행 연동**이 켜져 있으면 PC 부팅 후 백그라운드 트레이에 대기하다가 **Antigravity를 켤 때 자동으로 나타나고, 닫으면 자동으로 숨겨집니다.**
+* **Antigravity 자동 실행 (기본, 백그라운드 상주 없음):** Antigravity 공식 Sidecar(`~/.gemini/config/sidecars/antigravity-quota-widget/sidecar.json`)로 등록되어 있어, PC에 상주 프로세스 없이 **Antigravity를 실행할 때 위젯 프로세스가 새로 실행되고, Antigravity를 닫으면 위젯 프로세스도 완전히 종료됩니다.**
+* 수동 실행이 필요할 때는 `실행하기.vbs`를 더블클릭하면 콘솔 창 없이 바로 실행됩니다. (명령줄에서 `python antigravity_quota_widget.pyw --enable-sidecar` / `--disable-sidecar`로 Sidecar 등록을 전환할 수 있습니다.)
 
 ## 주요 기능
-* **Antigravity 실행 연동 (기본 ON):** `Antigravity.exe`가 열려 있을 때만 위젯이 표시되고, Antigravity를 닫으면 트레이로 자동 숨김 + 백그라운드 조회를 일시 정지합니다.
+* **Antigravity 실행 시 자동 시작 & 종료 시 완전 종료 (기본 ON):** 별도의 Windows 시작프로그램 상주 없이 Antigravity가 열릴 때만 실행되고, Antigravity가 닫히면 위젯 프로세스도 자동 종료됩니다. (설정에서 `Antigravity 종료 시 위젯도 완전 종료`를 끄고 `Windows 시작 시 자동 실행 (트레이 상주)`를 켜면 기존 트레이 상주 방식으로 전환할 수 있습니다.)
 * **미니 모드 (기본):** 화면 구석에 작게 떠서 `5시간 한도`와 `주간 한도`의 잔여량(%), 게이지 바, 리셋 카운트다운을 한눈에 표시합니다.
 * **상세 모드:** 위젯을 **더블클릭**하거나 `▾` 버튼을 누르면 `Gemini Models` 및 `Claude and GPT models` 전체 한도, 리셋 예정 시각(로컬 시간), 마지막 갱신 시점을 자세히 볼 수 있습니다.
 * **모델 전환 (미니 모드):** 미니 바 왼쪽의 `Gemini` / `Claude·GPT` 라벨을 클릭하면 표시 모델을 전환할 수 있습니다.
 * **자유 이동 & 위치 저장:** 위젯 아무 곳이나 드래그해 원하는 위치에 놓으면 위치와 설정이 `config.json`에 자동 저장됩니다.
 * **설정 메뉴 (우클릭 또는 `⋮` / `⚙`):**
-  * Antigravity 실행 연동 (켤 때만 표시)
+  * Antigravity 실행 시 자동 시작 (상주 안 함)
+  * Antigravity 종료 시 위젯도 완전 종료
+  * Antigravity 실행 연동
   * 자동 갱신 주기 (`30초` / `1분` / `2분` / `5분` / `수동`)
   * 투명도 (`100%` / `94%` / `85%` / `75%`)
   * 다크 / 라이트 테마
   * 항상 위 (Always on Top)
-  * **Windows 시작 시 자동 실행** 등록/해제
+  * Windows 시작 시 자동 실행 (트레이 상주) 등록/해제
 * **시스템 트레이 아이콘:** 숨겨져 있어도 트레이 아이콘 클릭으로 언제든 즉시 확인하거나 설정을 변경할 수 있습니다.
 
 ---

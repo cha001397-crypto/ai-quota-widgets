@@ -7,5 +7,6 @@
   "topmost": true,
   "theme": "dark",
   "primary_group": "Gemini Models",
-  "follow_antigravity": true
+  "follow_antigravity": true,
+  "exit_with_antigravity": true
 }

@@ -31,6 +31,7 @@ CONFIG_PATH = APP_DIR / "config.json"
 ICON_PATH = APP_DIR / "app_icon.ico"
 MUTEX_NAME = "Local\\AntigravityQuotaFloatingWidget_v1"
 STARTUP_VBS_NAME = "AntigravityQuotaWidget.vbs"
+SIDECAR_ID = "antigravity-quota-widget"
 
 THEMES: Dict[str, Dict[str, str]] = {
     "dark": {
@@ -79,12 +80,17 @@ DEFAULT_CONFIG = {
     "theme": "dark",
     "primary_group": "Gemini Models",
     "follow_antigravity": True,
+    "exit_with_antigravity": True,
 }
 
 
 TH32CS_SNAPPROCESS = 0x00000002
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+WAIT_OBJECT_0 = 0x00000000
 ANTIGRAVITY_EXE_NAMES = {"antigravity.exe"}
+HOST_EXE_NAMES = {"language_server.exe", "antigravity.exe"}
 
 
 class PROCESSENTRY32W(ctypes.Structure):
@@ -102,9 +108,9 @@ class PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
-def _get_antigravity_pids() -> set[int]:
+def _snapshot_processes() -> Dict[int, Tuple[int, str]]:
     if os.name != "nt":
-        return set()
+        return {}
     kernel32 = ctypes.windll.kernel32
     kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
@@ -117,21 +123,62 @@ def _get_antigravity_pids() -> set[int]:
 
     snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if not snap or snap == INVALID_HANDLE_VALUE:
-        return set()
+        return {}
 
-    pids: set[int] = set()
+    procs: Dict[int, Tuple[int, str]] = {}
     try:
         entry = PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
         if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
             while True:
-                if entry.szExeFile.lower() in ANTIGRAVITY_EXE_NAMES:
-                    pids.add(int(entry.th32ProcessID))
+                procs[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), entry.szExeFile.lower())
                 if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
                     break
     finally:
         kernel32.CloseHandle(snap)
-    return pids
+    return procs
+
+
+def _get_antigravity_pids() -> set[int]:
+    return {pid for pid, (_ppid, name) in _snapshot_processes().items() if name in ANTIGRAVITY_EXE_NAMES}
+
+
+def _find_antigravity_host_pid() -> Optional[int]:
+    """Walk parent PIDs to find the Antigravity host (`language_server.exe` or `antigravity.exe`)."""
+    if os.name != "nt":
+        return None
+    procs = _snapshot_processes()
+    cur = os.getpid()
+    seen: set[int] = set()
+    for _ in range(6):
+        if cur in seen or cur not in procs:
+            break
+        seen.add(cur)
+        ppid, _name = procs[cur]
+        if ppid in procs and procs[ppid][1] in HOST_EXE_NAMES:
+            return ppid
+        cur = ppid
+    return None
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if os.name != "nt":
+        return True
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return pid in _snapshot_processes()
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) != WAIT_OBJECT_0
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def is_antigravity_active() -> bool:
@@ -262,14 +309,19 @@ def wake_existing_instance() -> None:
         pass
 
 
+def _resolve_pythonw_executable() -> Path:
+    pyw = Path(sys.executable)
+    if pyw.name.lower() == "python.exe":
+        candidate = pyw.with_name("pythonw.exe")
+        if candidate.is_file():
+            return candidate
+    return pyw
+
+
 def set_startup_enabled(enable: bool) -> None:
     target = startup_vbs_path()
     if enable:
-        pyw = Path(sys.executable)
-        if pyw.name.lower() == "python.exe":
-            candidate = pyw.with_name("pythonw.exe")
-            if candidate.is_file():
-                pyw = candidate
+        pyw = _resolve_pythonw_executable()
         script = APP_DIR / "antigravity_quota_widget.pyw"
         vbs = (
             'Set WshShell = CreateObject("WScript.Shell")\n'
@@ -283,6 +335,100 @@ def set_startup_enabled(enable: bool) -> None:
         if target.exists():
             try:
                 target.unlink()
+            except OSError:
+                pass
+
+
+def sidecar_dir() -> Path:
+    return Path.home() / ".gemini" / "config" / "sidecars" / SIDECAR_ID
+
+
+def sidecar_json_path() -> Path:
+    return sidecar_dir() / "sidecar.json"
+
+
+def antigravity_config_path() -> Path:
+    return Path.home() / ".gemini" / "config" / "config.json"
+
+
+def is_sidecar_enabled() -> bool:
+    if not sidecar_json_path().is_file():
+        return False
+    cfg_path = antigravity_config_path()
+    if not cfg_path.is_file():
+        return False
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return bool(
+            isinstance(data, dict)
+            and isinstance(data.get("sidecars"), dict)
+            and isinstance(data["sidecars"].get(SIDECAR_ID), dict)
+            and data["sidecars"][SIDECAR_ID].get("enabled") is True
+        )
+    except Exception:
+        return False
+
+
+def set_sidecar_enabled(enable: bool) -> None:
+    s_dir = sidecar_dir()
+    s_json = sidecar_json_path()
+    cfg_path = antigravity_config_path()
+
+    data: dict = {}
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+
+    sidecars = data.get("sidecars")
+    if not isinstance(sidecars, dict):
+        sidecars = {}
+        data["sidecars"] = sidecars
+
+    if enable:
+        pyw = _resolve_pythonw_executable()
+        script = APP_DIR / "antigravity_quota_widget.pyw"
+        spec = {
+            "display_name": "Antigravity 한도 위젯",
+            "description": "Antigravity 실행 시 백그라운드 상주 없이 실시간 한도 플로팅 위젯을 자동 실행합니다.",
+            "command": str(pyw),
+            "args": [str(script), "--sidecar"],
+            "restart_policy": "never",
+        }
+        s_dir.mkdir(parents=True, exist_ok=True)
+        s_json.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        entry = sidecars.get(SIDECAR_ID)
+        if not isinstance(entry, dict):
+            entry = {}
+        entry["enabled"] = True
+        sidecars[SIDECAR_ID] = entry
+
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        # Disable legacy boot-time tray residency when enabling on-demand Sidecar launch
+        if is_startup_enabled():
+            set_startup_enabled(False)
+    else:
+        if SIDECAR_ID in sidecars:
+            sidecars.pop(SIDECAR_ID, None)
+            if cfg_path.is_file():
+                try:
+                    cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                except OSError:
+                    pass
+        if s_json.exists():
+            try:
+                s_json.unlink()
+            except OSError:
+                pass
+        if s_dir.is_dir():
+            try:
+                s_dir.rmdir()
             except OSError:
                 pass
 
@@ -328,7 +474,7 @@ def draw_rounded_bar(
 
 
 class QuotaWidgetApp:
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: tk.Tk, sidecar_mode: bool = False) -> None:
         self.root = root
         self.config_data = self._load_config()
         self.snapshot: Optional[QuotaSnapshot] = None
@@ -339,10 +485,17 @@ class QuotaWidgetApp:
         self._reset_triggered_ids: set[str] = set()
         self._drag_origin: Optional[Tuple[int, int]] = None
         self._hidden = False
+        self._quitting = False
+        self._sidecar_mode = sidecar_mode
+        self._host_pid: Optional[int] = _find_antigravity_host_pid() if sidecar_mode else None
         self._antigravity_active: bool = is_antigravity_active()
+        self._saw_antigravity_active: bool = self._antigravity_active
+        self._antigravity_closed_since: Optional[float] = None
         self._manual_hide_while_running = False
         self._manual_show_while_closed = False
-        self._last_agy_check_ts: float = datetime.now(timezone.utc).timestamp()
+        now_ts = datetime.now(timezone.utc).timestamp()
+        self._last_agy_check_ts: float = now_ts
+        self._startup_grace_until: float = now_ts + (25.0 if sidecar_mode else 5.0)
         self._spin_idx = 0
         self._spinner_frames = ["◐", "◓", "◑", "◒"]
 
@@ -359,11 +512,21 @@ class QuotaWidgetApp:
         self._render_layout()
         self._restore_position()
 
-        # If launch-sync is enabled and Antigravity is not currently open, start hidden in tray
+        # Startup visibility:
+        # - Sidecar mode: stay visible right away while Antigravity finishes opening
+        # - Auto-exit (non-resident) manual launch while closed: show immediately so user sees quota
+        # - Legacy tray-resident mode (exit_with_antigravity=False): start hidden in tray until Antigravity opens
         follow = bool(self.config_data.get("follow_antigravity", True))
+        exit_on_close = bool(self.config_data.get("exit_with_antigravity", True))
         if follow and not self._antigravity_active:
-            self._hidden = True
-            self.root.withdraw()
+            if sidecar_mode:
+                self._hidden = False
+            elif exit_on_close:
+                self._hidden = False
+                self._manual_show_while_closed = True
+            else:
+                self._hidden = True
+                self.root.withdraw()
 
         initial_tip = (
             "Antigravity 한도 모니터 (Antigravity 실행 대기 중)"
@@ -543,9 +706,23 @@ class QuotaWidgetApp:
         m.add_cascade(label="테마", menu=th_menu)
 
         m.add_separator()
+        sidecar_var = tk.BooleanVar(value=is_sidecar_enabled())
+        m.add_checkbutton(
+            label="Antigravity 실행 시 자동 시작 (상주 안 함)",
+            variable=sidecar_var,
+            command=self.toggle_sidecar,
+        )
+
+        exit_var = tk.BooleanVar(value=bool(self.config_data.get("exit_with_antigravity", True)))
+        m.add_checkbutton(
+            label="Antigravity 종료 시 위젯도 완전 종료",
+            variable=exit_var,
+            command=self.toggle_exit_with_antigravity,
+        )
+
         follow_var = tk.BooleanVar(value=bool(self.config_data.get("follow_antigravity", True)))
         m.add_checkbutton(
-            label="Antigravity 실행 연동 (켤 때만 표시)",
+            label="Antigravity 실행 연동",
             variable=follow_var,
             command=self.toggle_follow_antigravity,
         )
@@ -554,7 +731,7 @@ class QuotaWidgetApp:
         m.add_checkbutton(label="항상 위 (Always on Top)", variable=top_var, command=self.toggle_topmost)
 
         start_var = tk.BooleanVar(value=is_startup_enabled())
-        m.add_checkbutton(label="Windows 시작 시 자동 실행", variable=start_var, command=self.toggle_startup)
+        m.add_checkbutton(label="Windows 시작 시 자동 실행 (트레이 상주)", variable=start_var, command=self.toggle_startup)
 
         m.add_separator()
         m.add_command(label="트레이로 숨기기", command=lambda: self.hide_window(manual=True))
@@ -585,12 +762,22 @@ class QuotaWidgetApp:
             ("지금 새로고침", lambda: self.root.after(0, lambda: self.trigger_refresh(manual=True)), False),
             ("---", None, False),
             (
-                "Antigravity 실행 연동 (켤 때만 표시)",
+                "Antigravity 실행 시 자동 시작 (상주 안 함)",
+                lambda: self.root.after(0, self.toggle_sidecar),
+                is_sidecar_enabled(),
+            ),
+            (
+                "Antigravity 종료 시 위젯도 완전 종료",
+                lambda: self.root.after(0, self.toggle_exit_with_antigravity),
+                bool(self.config_data.get("exit_with_antigravity", True)),
+            ),
+            (
+                "Antigravity 실행 연동",
                 lambda: self.root.after(0, self.toggle_follow_antigravity),
                 bool(self.config_data.get("follow_antigravity", True)),
             ),
             ("항상 위 (Always on Top)", lambda: self.root.after(0, self.toggle_topmost), bool(self.config_data.get("topmost", True))),
-            ("Windows 시작 시 자동 실행", lambda: self.root.after(0, self.toggle_startup), is_startup_enabled()),
+            ("Windows 시작 시 자동 실행 (트레이 상주)", lambda: self.root.after(0, self.toggle_startup), is_startup_enabled()),
             ("---", None, False),
             ("종료", lambda: self.root.after(0, self.quit_app), False),
         ]
@@ -641,16 +828,29 @@ class QuotaWidgetApp:
     def toggle_startup(self) -> None:
         set_startup_enabled(not is_startup_enabled())
 
+    def toggle_sidecar(self) -> None:
+        set_sidecar_enabled(not is_sidecar_enabled())
+
+    def toggle_exit_with_antigravity(self) -> None:
+        val = not bool(self.config_data.get("exit_with_antigravity", True))
+        self.config_data["exit_with_antigravity"] = val
+        self._antigravity_closed_since = None
+        self._save_config()
+
     def toggle_follow_antigravity(self) -> None:
         val = not bool(self.config_data.get("follow_antigravity", True))
         self.config_data["follow_antigravity"] = val
         self._save_config()
         self._manual_hide_while_running = False
         self._manual_show_while_closed = False
+        self._antigravity_closed_since = None
         self._antigravity_active = is_antigravity_active()
         if val:
             if self._antigravity_active:
+                self._saw_antigravity_active = True
                 self.show_window(manual=False)
+            elif bool(self.config_data.get("exit_with_antigravity", True)):
+                self._manual_show_while_closed = True
             else:
                 self.hide_window(manual=False)
         else:
@@ -695,13 +895,19 @@ class QuotaWidgetApp:
             self.hide_window(manual=True)
 
     def quit_app(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
         self._save_config()
         try:
             self.tray.stop()
         except Exception:
             pass
-        self.root.quit()
-        self.root.destroy()
+        try:
+            self.root.quit()
+            self.root.destroy()
+        except Exception:
+            pass
 
     # ---- Fetching ----
 
@@ -1222,11 +1428,27 @@ class QuotaWidgetApp:
             self.trigger_refresh(manual=False)
 
     def _sync_antigravity_state(self) -> None:
-        active = is_antigravity_active()
+        if self._quitting:
+            return
+
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+        # If launched as an Antigravity sidecar and our host process died, exit cleanly immediately
+        if self._sidecar_mode and self._host_pid is not None and not _is_pid_alive(self._host_pid):
+            self.quit_app()
+            return
+
+        pids = _get_antigravity_pids()
+        active = is_antigravity_active() if pids else False
         prev = self._antigravity_active
         self._antigravity_active = active
+        if active:
+            self._saw_antigravity_active = True
+            self._antigravity_closed_since = None
 
-        if not bool(self.config_data.get("follow_antigravity", True)):
+        follow = bool(self.config_data.get("follow_antigravity", True))
+        exit_on_close = bool(self.config_data.get("exit_with_antigravity", True))
+        if not follow:
             return
 
         if active and not prev:
@@ -1235,24 +1457,49 @@ class QuotaWidgetApp:
             self._manual_show_while_closed = False
             if self._hidden:
                 self.show_window(manual=False)
-        elif not active and prev:
-            # Antigravity just closed -> reset manual overrides & hide widget
+            return
+
+        if active:
+            if self._hidden and not self._manual_hide_while_running:
+                self.show_window(manual=False)
+            return
+
+        # Antigravity is not active
+        if exit_on_close:
+            if now_ts < self._startup_grace_until or self._manual_show_while_closed:
+                return
+            if not self._saw_antigravity_active and not self._sidecar_mode:
+                return
+            if not pids:
+                self.quit_app()
+                return
+            if self._antigravity_closed_since is None:
+                self._antigravity_closed_since = now_ts
+            elif now_ts - self._antigravity_closed_since >= 6.0:
+                self.quit_app()
+            return
+
+        # Legacy tray-resident behavior (exit_with_antigravity=False)
+        if prev:
             self._manual_hide_while_running = False
             self._manual_show_while_closed = False
             if not self._hidden:
                 self.hide_window(manual=False)
-        elif active and self._hidden and not self._manual_hide_while_running:
-            self.show_window(manual=False)
-        elif not active and not self._hidden and not self._manual_show_while_closed:
+        elif not self._hidden and not self._manual_show_while_closed:
             self.hide_window(manual=False)
 
     def _tick_ui(self) -> None:
+        if self._quitting:
+            return
+
         now_ts = datetime.now(timezone.utc).timestamp()
 
         # Check Antigravity running state every 2 seconds (fast in-memory Win32 check)
         if now_ts - self._last_agy_check_ts >= 2.0:
             self._last_agy_check_ts = now_ts
             self._sync_antigravity_state()
+            if self._quitting:
+                return
 
         # Pause background `agy` polling while hidden & waiting for Antigravity to open
         waiting_closed = (
@@ -1272,6 +1519,16 @@ class QuotaWidgetApp:
 
 
 def main() -> None:
+    args = set(sys.argv[1:])
+    if "--enable-sidecar" in args:
+        set_sidecar_enabled(True)
+        return
+    if "--disable-sidecar" in args:
+        set_sidecar_enabled(False)
+        return
+
+    sidecar_mode = "--sidecar" in args
+
     mutex = acquire_single_instance_mutex()
     if not mutex:
         wake_existing_instance()
@@ -1279,7 +1536,7 @@ def main() -> None:
 
     enable_dpi_awareness()
     root = tk.Tk()
-    QuotaWidgetApp(root)
+    QuotaWidgetApp(root, sidecar_mode=sidecar_mode)
     try:
         root.mainloop()
     finally:
