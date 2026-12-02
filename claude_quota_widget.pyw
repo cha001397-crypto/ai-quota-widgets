@@ -102,6 +102,7 @@ DEFAULT_CONFIG = {
     "show_used": False,
     "exit_with_claude": True,
     "follow_claude_monitor": True,
+    "hide_when_inactive": True,
 }
 
 
@@ -232,6 +233,71 @@ def is_claude_code_running() -> bool:
             return True  # 터미널에서 실행한 CLI
         desktop_pids.add(pid)
     return _has_visible_window(desktop_pids)
+
+
+def classify_claude_pids() -> Tuple[set[int], bool]:
+    """(데스크톱 앱 소속 claude.exe PID 집합, 터미널 CLI 실행 여부)."""
+    desktop: set[int] = set()
+    cli = False
+    for pid in _snapshot_claude_pids():
+        path = _process_image_path(pid).lower()
+        if path and not any(m in path for m in DESKTOP_PATH_MARKERS):
+            cli = True
+        else:
+            desktop.add(pid)
+    return desktop, cli
+
+
+# 터미널에서 CLI(claude)를 쓰는 경우, 이 프로그램들이 맨 앞이면 'Claude 사용 중'으로 봄
+TERMINAL_EXE_NAMES = {
+    "windowsterminal.exe", "openconsole.exe", "conhost.exe", "powershell.exe", "pwsh.exe",
+    "cmd.exe", "wezterm-gui.exe", "alacritty.exe", "code.exe", "cursor.exe",
+}
+# 작업 표시줄 · 트레이 · Alt+Tab 화면 등: 잠깐 거쳐 가는 창이라 보이기/숨기기를 바꾸지 않음
+SHELL_TRANSIENT_CLASSES = {
+    "shell_traywnd", "shell_secondarytraywnd", "notifyiconoverflowwindow",
+    "toplevelwindowforoverflowxamlisland", "xaml_windowedpopupclass",
+    "xamlexplorerhostislandwindow", "multitaskingviewframe", "foregroundstaging",
+    "windows.ui.core.corewindow",
+}
+
+
+def get_foreground_info() -> Tuple[Optional[int], int, str]:
+    """(맨 앞 창 hwnd, 그 창의 PID, 창 클래스 이름 소문자)."""
+    u32 = ctypes.windll.user32
+    u32.GetForegroundWindow.restype = ctypes.c_void_p
+    u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+    u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u32.GetClassNameW.argtypes = [ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int]
+    u32.GetClassNameW.restype = ctypes.c_int
+    hwnd = u32.GetForegroundWindow()
+    if not hwnd:
+        return None, 0, ""
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    buf = ctypes.create_unicode_buffer(256)
+    u32.GetClassNameW(ctypes.c_void_p(hwnd), buf, 256)
+    return int(hwnd), int(pid.value), buf.value.lower()
+
+
+def win_show_no_activate(hwnd: int, topmost: bool) -> None:
+    """포커스를 빼앗지 않고 창을 보이게 함 (Claude에서 입력 중이어도 끊기지 않음)."""
+    u32 = ctypes.windll.user32
+    u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    SW_SHOWNOACTIVATE = 4
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+    HWND_TOPMOST, HWND_TOP = ctypes.c_void_p(-1), ctypes.c_void_p(0)
+    u32.ShowWindow(ctypes.c_void_p(hwnd), SW_SHOWNOACTIVATE)
+    u32.SetWindowPos(ctypes.c_void_p(hwnd), HWND_TOPMOST if topmost else HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+
+
+def win_hide(hwnd: int) -> None:
+    u32 = ctypes.windll.user32
+    u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    u32.ShowWindow(ctypes.c_void_p(hwnd), 0)  # SW_HIDE
 
 
 def enable_dpi_awareness() -> None:
@@ -454,6 +520,12 @@ class QuotaWidgetApp:
         self._reset_triggered_ids: set[str] = set()
         self._drag_origin: Optional[Tuple[int, int]] = None
         self._hidden = False
+        self._manual_hidden = False  # – 버튼/트레이로 직접 숨김
+        self._focus_hidden = False  # Claude가 맨 앞 창이 아니라서 자동 숨김
+        self._last_fg_hwnd: Optional[int] = None
+        self._own_pid = os.getpid()
+        self._claude_desktop_pids: set[int] = set()
+        self._claude_cli_running = False
         self._quitting = False
         now_ts = datetime.now(timezone.utc).timestamp()
         self._last_proc_check_ts: float = now_ts
@@ -486,8 +558,10 @@ class QuotaWidgetApp:
         )
         self.tray.start()
 
+        self._refresh_claude_pids()
         self.trigger_refresh(manual=True)
         self._tick_ui()
+        self.root.after(300, self._focus_loop)
 
     def _load_config(self) -> dict:
         cfg = dict(DEFAULT_CONFIG)
@@ -682,6 +756,9 @@ class QuotaWidgetApp:
         exit_var = tk.BooleanVar(value=bool(self.config_data.get("exit_with_claude", True)))
         m.add_checkbutton(label="Claude Code 종료 시 함께 종료", variable=exit_var, command=self.toggle_exit_with_claude)
 
+        inact_var = tk.BooleanVar(value=bool(self.config_data.get("hide_when_inactive", True)))
+        m.add_checkbutton(label="Claude 창이 아닐 때 숨기기", variable=inact_var, command=self.toggle_hide_when_inactive)
+
         mon_var = tk.BooleanVar(value=bool(self.config_data.get("follow_claude_monitor", True)))
         m.add_checkbutton(label="Claude 창이 있는 모니터 따라가기", variable=mon_var, command=self.toggle_follow_monitor)
 
@@ -718,6 +795,7 @@ class QuotaWidgetApp:
             ("---", None, False),
             ("사용량(%)으로 표시", lambda: self.root.after(0, self.toggle_show_used), bool(self.config_data.get("show_used", False))),
             ("Claude Code 종료 시 함께 종료", lambda: self.root.after(0, self.toggle_exit_with_claude), bool(self.config_data.get("exit_with_claude", True))),
+            ("Claude 창이 아닐 때 숨기기", lambda: self.root.after(0, self.toggle_hide_when_inactive), bool(self.config_data.get("hide_when_inactive", True))),
             ("Claude 창이 있는 모니터 따라가기", lambda: self.root.after(0, self.toggle_follow_monitor), bool(self.config_data.get("follow_claude_monitor", True))),
             ("항상 위 (Always on Top)", lambda: self.root.after(0, self.toggle_topmost), bool(self.config_data.get("topmost", True))),
             ("---", None, False),
@@ -784,28 +862,85 @@ class QuotaWidgetApp:
         self._render_layout()
         self._keep_in_bounds_after_resize()
 
-    def hide_window(self, manual: bool = True) -> None:
-        self._hidden = True
-        self.root.withdraw()
+    def _wrapper_hwnd(self) -> int:
+        return int(ctypes.windll.user32.GetParent(self.root.winfo_id()) or self.root.winfo_id())
+
+    def _apply_visibility(self) -> None:
+        """사용자가 직접 숨겼거나(–) Claude가 맨 앞 창이 아니면 숨기고, 아니면 보임."""
+        want_hidden = self._manual_hidden or self._focus_hidden
+        if want_hidden == self._hidden:
+            return
+        self._hidden = want_hidden
+        hwnd = self._wrapper_hwnd()
+        if want_hidden:
+            win_hide(hwnd)
+        else:
+            win_show_no_activate(hwnd, bool(self.config_data.get("topmost", True)))
+            apply_win11_rounded_corners(self.root)
+            self._follow_claude_monitor()
+            self._update_dynamic_texts()
         self._update_tray_tooltip()
 
+    def hide_window(self, manual: bool = True) -> None:
+        self._manual_hidden = True
+        self._apply_visibility()
+
     def show_window(self, manual: bool = True) -> None:
-        self._hidden = False
-        self.root.deiconify()
-        self.root.lift()
-        self.root.attributes("-topmost", bool(self.config_data.get("topmost", True)))
-        apply_win11_rounded_corners(self.root)
-        # Refresh if no data yet or data is older than 60 seconds
+        # 트레이 등에서 직접 보이게 한 경우: 다음 창 전환 전까지는 자동 숨김 보류
+        self._manual_hidden = False
+        self._focus_hidden = False
+        self._apply_visibility()
         now = datetime.now(timezone.utc)
         if not self.snapshot or (now - self.snapshot.fetched_at).total_seconds() >= 60:
             self.trigger_refresh(manual=manual)
-        self._update_tray_tooltip()
 
     def toggle_visibility(self) -> None:
         if self._hidden:
             self.show_window()
         else:
             self.hide_window()
+
+    def toggle_hide_when_inactive(self) -> None:
+        self.config_data["hide_when_inactive"] = not bool(self.config_data.get("hide_when_inactive", True))
+        self._save_config()
+        self._last_fg_hwnd = None  # 다음 확인 때 현재 창 기준으로 다시 판단
+        if not self.config_data["hide_when_inactive"]:
+            self._focus_hidden = False
+            self._apply_visibility()
+
+    def _refresh_claude_pids(self) -> None:
+        try:
+            self._claude_desktop_pids, self._claude_cli_running = classify_claude_pids()
+        except Exception:
+            pass
+
+    def _is_claude_foreground(self, pid: int) -> bool:
+        if pid in self._claude_desktop_pids:
+            return True
+        if self._claude_cli_running:
+            name = os.path.basename(_process_image_path(pid)).lower()
+            return name in TERMINAL_EXE_NAMES or name == "claude.exe"
+        return False
+
+    def _focus_loop(self) -> None:
+        """맨 앞 창이 바뀔 때만 판단: Claude면 보이기, 다른 프로그램이면 숨기기."""
+        if self._quitting:
+            return
+        try:
+            if self.config_data.get("hide_when_inactive", True) and os.name == "nt":
+                hwnd, pid, cls = get_foreground_info()
+                if hwnd and hwnd != self._last_fg_hwnd:
+                    self._last_fg_hwnd = hwnd
+                    if pid == self._own_pid or cls in SHELL_TRANSIENT_CLASSES:
+                        pass  # 위젯 자신/메뉴, 작업 표시줄·트레이: 상태 유지
+                    else:
+                        if pid not in self._claude_desktop_pids:
+                            self._refresh_claude_pids()  # 방금 새로 뜬 Claude 창일 수 있음
+                        self._focus_hidden = not self._is_claude_foreground(pid)
+                        self._apply_visibility()
+        except Exception:
+            pass
+        self.root.after(250, self._focus_loop)
 
     def quit_app(self) -> None:
         if self._quitting:
@@ -1318,6 +1453,7 @@ class QuotaWidgetApp:
             self._check_claude_running(now_ts)
             if self._quitting:
                 return
+            self._refresh_claude_pids()
             self._follow_claude_monitor()
 
         interval = int(self.config_data.get("interval_sec", 120))
