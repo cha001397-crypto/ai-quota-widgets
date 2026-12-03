@@ -81,6 +81,7 @@ DEFAULT_CONFIG = {
     "primary_group": "Gemini Models",
     "follow_antigravity": True,
     "exit_with_antigravity": True,
+    "only_when_antigravity_focused": True,
 }
 
 
@@ -89,8 +90,27 @@ INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 SYNCHRONIZE = 0x00100000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 WAIT_OBJECT_0 = 0x00000000
+SW_HIDE = 0
+SW_SHOWNOACTIVATE = 4
+HWND_TOPMOST = ctypes.c_void_p(-1)
+HWND_NOTOPMOST = ctypes.c_void_p(-2)
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+MONITOR_DEFAULTTOPRIMARY = 1
+MONITOR_DEFAULTTONEAREST = 2
 ANTIGRAVITY_EXE_NAMES = {"antigravity.exe"}
 HOST_EXE_NAMES = {"language_server.exe", "antigravity.exe"}
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
 
 
 class PROCESSENTRY32W(ctypes.Structure):
@@ -224,6 +244,49 @@ def is_antigravity_active() -> bool:
     return True
 
 
+def get_foreground_process_info() -> Tuple[Optional[int], Optional[int], str, bool]:
+    """Return (hwnd, pid, exe_name_lower, is_iconic) for the current foreground window."""
+    if os.name != "nt":
+        return None, None, "", False
+    u32 = ctypes.windll.user32
+    k32 = ctypes.windll.kernel32
+    u32.GetForegroundWindow.argtypes = []
+    u32.GetForegroundWindow.restype = ctypes.c_void_p
+    u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+    u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u32.IsIconic.argtypes = [ctypes.c_void_p]
+    u32.IsIconic.restype = wintypes.BOOL
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = wintypes.BOOL
+
+    hwnd = u32.GetForegroundWindow()
+    if not hwnd:
+        return None, None, "", False
+
+    pid_val = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid_val))
+    pid = int(pid_val.value)
+    iconic = bool(u32.IsIconic(ctypes.c_void_p(hwnd)))
+    exe_name = ""
+    if pid:
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if handle:
+            try:
+                buf_len = wintypes.DWORD(512)
+                buf = ctypes.create_unicode_buffer(512)
+                if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+                    exe_name = Path(buf.value).name.lower()
+            finally:
+                k32.CloseHandle(handle)
+    return int(hwnd), pid, exe_name, iconic
+
+
 def enable_dpi_awareness() -> None:
     if os.name != "nt":
         return
@@ -258,9 +321,27 @@ def apply_win11_rounded_corners(root: tk.Tk) -> None:
         pass
 
 
-def get_work_area() -> Tuple[int, int, int, int]:
-    """Return primary monitor work area (left, top, right, bottom) excluding taskbar."""
+def get_work_area(x: Optional[int] = None, y: Optional[int] = None) -> Tuple[int, int, int, int]:
+    """Return work area (left, top, right, bottom) of the monitor containing (x, y), or primary monitor."""
     if os.name == "nt":
+        try:
+            u32 = ctypes.windll.user32
+            u32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+            u32.MonitorFromPoint.restype = ctypes.c_void_p
+            u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
+            u32.GetMonitorInfoW.restype = wintypes.BOOL
+            if x is None or y is None:
+                hmon = u32.MonitorFromPoint(wintypes.POINT(0, 0), MONITOR_DEFAULTTOPRIMARY)
+            else:
+                hmon = u32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), MONITOR_DEFAULTTONEAREST)
+            if hmon:
+                info = MONITORINFO()
+                info.cbSize = ctypes.sizeof(MONITORINFO)
+                if u32.GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(info)):
+                    r = info.rcWork
+                    return r.left, r.top, r.right, r.bottom
+        except Exception:
+            pass
         try:
             rect = wintypes.RECT()
             SPI_GETWORKAREA = 0x0030
@@ -485,6 +566,7 @@ class QuotaWidgetApp:
         self._reset_triggered_ids: set[str] = set()
         self._drag_origin: Optional[Tuple[int, int]] = None
         self._hidden = False
+        self._hidden_by_focus = False
         self._quitting = False
         self._sidecar_mode = sidecar_mode
         self._host_pid: Optional[int] = _find_antigravity_host_pid() if sidecar_mode else None
@@ -493,9 +575,12 @@ class QuotaWidgetApp:
         self._antigravity_closed_since: Optional[float] = None
         self._manual_hide_while_running = False
         self._manual_show_while_closed = False
+        self._manual_show_while_unfocused = False
+        self._null_fg_ticks = 0
         now_ts = datetime.now(timezone.utc).timestamp()
         self._last_agy_check_ts: float = now_ts
         self._startup_grace_until: float = now_ts + (25.0 if sidecar_mode else 5.0)
+        self._focus_grace_until: float = now_ts + (4.0 if sidecar_mode else 0.0)
         self._spin_idx = 0
         self._spinner_frames = ["◐", "◓", "◑", "◒"]
 
@@ -548,6 +633,7 @@ class QuotaWidgetApp:
         if not self._hidden:
             self.trigger_refresh(manual=True)
         self._tick_ui()
+        self._tick_focus()
 
     def _load_config(self) -> dict:
         cfg = dict(DEFAULT_CONFIG)
@@ -597,15 +683,16 @@ class QuotaWidgetApp:
         self.root.update_idletasks()
         w = self.root.winfo_reqwidth()
         h = self.root.winfo_reqheight()
-        left, top, right, bottom = get_work_area()
 
         x = self.config_data.get("x")
         y = self.config_data.get("y")
         if x is None or y is None:
+            left, top, right, bottom = get_work_area()
             # Default: bottom-right corner above taskbar with comfortable margin
             x = right - w - 18
             y = bottom - h - 18
         else:
+            left, top, right, bottom = get_work_area(int(x) + w // 2, int(y) + h // 2)
             x = max(left - w + 60, min(int(x), right - 60))
             y = max(top, min(int(y), bottom - 40))
 
@@ -616,9 +703,9 @@ class QuotaWidgetApp:
         self.root.update_idletasks()
         w = self.root.winfo_reqwidth()
         h = self.root.winfo_reqheight()
-        left, top, right, bottom = get_work_area()
         cur_x = self.root.winfo_x()
         cur_y = self.root.winfo_y()
+        left, top, right, bottom = get_work_area(cur_x + w // 2, cur_y + h // 2)
 
         new_x = cur_x
         new_y = cur_y
@@ -628,7 +715,8 @@ class QuotaWidgetApp:
             new_y = max(top + 6, bottom - h - 12)
         if new_x != cur_x or new_y != cur_y:
             self.root.geometry(f"+{new_x}+{new_y}")
-        apply_win11_rounded_corners(self.root)
+        if not self._is_effectively_hidden():
+            apply_win11_rounded_corners(self.root)
 
     def _bind_drag(self, widget: tk.Widget, allow_dblclick_toggle: bool = True) -> None:
         widget.bind("<ButtonPress-1>", self._on_drag_start, add="+")
@@ -706,6 +794,13 @@ class QuotaWidgetApp:
         m.add_cascade(label="테마", menu=th_menu)
 
         m.add_separator()
+        focus_var = tk.BooleanVar(value=bool(self.config_data.get("only_when_antigravity_focused", True)))
+        m.add_checkbutton(
+            label="Antigravity 화면 볼 때만 표시",
+            variable=focus_var,
+            command=self.toggle_only_when_focused,
+        )
+
         sidecar_var = tk.BooleanVar(value=is_sidecar_enabled())
         m.add_checkbutton(
             label="Antigravity 실행 시 자동 시작 (상주 안 함)",
@@ -754,13 +849,18 @@ class QuotaWidgetApp:
             self.ctx_menu.grab_release()
 
     def _tray_menu_items(self) -> List[Tuple[str, Optional[Callable[[], None]], bool]]:
-        vis_label = "위젯 보이기" if self._hidden else "위젯 숨기기"
+        vis_label = "위젯 보이기" if self._is_effectively_hidden() else "위젯 숨기기"
         mode_label = "미니 모드로 전환" if self.config_data.get("expanded") else "상세 모드로 전환"
         return [
             (vis_label, lambda: self.root.after(0, self.toggle_visibility), False),
             (mode_label, lambda: self.root.after(0, self.toggle_expanded), False),
             ("지금 새로고침", lambda: self.root.after(0, lambda: self.trigger_refresh(manual=True)), False),
             ("---", None, False),
+            (
+                "Antigravity 화면 볼 때만 표시",
+                lambda: self.root.after(0, self.toggle_only_when_focused),
+                bool(self.config_data.get("only_when_antigravity_focused", True)),
+            ),
             (
                 "Antigravity 실행 시 자동 시작 (상주 안 함)",
                 lambda: self.root.after(0, self.toggle_sidecar),
@@ -822,7 +922,8 @@ class QuotaWidgetApp:
     def toggle_topmost(self) -> None:
         val = not bool(self.config_data.get("topmost", True))
         self.config_data["topmost"] = val
-        self.root.attributes("-topmost", val)
+        if not self._is_effectively_hidden():
+            self.root.attributes("-topmost", val)
         self._save_config()
 
     def toggle_startup(self) -> None:
@@ -830,6 +931,18 @@ class QuotaWidgetApp:
 
     def toggle_sidecar(self) -> None:
         set_sidecar_enabled(not is_sidecar_enabled())
+
+    def toggle_only_when_focused(self) -> None:
+        val = not bool(self.config_data.get("only_when_antigravity_focused", True))
+        self.config_data["only_when_antigravity_focused"] = val
+        self._manual_show_while_unfocused = False
+        self._focus_grace_until = 0.0
+        self._save_config()
+        if not val:
+            if self._hidden_by_focus:
+                self._show_from_focus()
+        else:
+            self._sync_focus_visibility()
 
     def toggle_exit_with_antigravity(self) -> None:
         val = not bool(self.config_data.get("exit_with_antigravity", True))
@@ -863,12 +976,66 @@ class QuotaWidgetApp:
         self._render_layout()
         self._keep_in_bounds_after_resize()
 
+    def _is_effectively_hidden(self) -> bool:
+        return self._hidden or self._hidden_by_focus
+
+    def _get_hwnd(self) -> Optional[int]:
+        if os.name != "nt":
+            return None
+        try:
+            self.root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+            return int(hwnd) if hwnd else None
+        except Exception:
+            return None
+
+    def _hide_for_focus(self) -> None:
+        if self._hidden or self._hidden_by_focus:
+            return
+        self._hidden_by_focus = True
+        hwnd = self._get_hwnd()
+        if os.name == "nt" and hwnd:
+            u32 = ctypes.windll.user32
+            u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u32.ShowWindow(ctypes.c_void_p(hwnd), SW_HIDE)
+        else:
+            self.root.withdraw()
+
+    def _show_from_focus(self) -> None:
+        if not self._hidden_by_focus:
+            return
+        self._hidden_by_focus = False
+        if self._hidden:
+            return
+        hwnd = self._get_hwnd()
+        if os.name == "nt" and hwnd:
+            if self.root.state() == "withdrawn":
+                self.root.deiconify()
+            u32 = ctypes.windll.user32
+            u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u32.SetWindowPos.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+            ]
+            u32.ShowWindow(ctypes.c_void_p(hwnd), SW_SHOWNOACTIVATE)
+            z_order = HWND_TOPMOST if bool(self.config_data.get("topmost", True)) else HWND_NOTOPMOST
+            u32.SetWindowPos(
+                ctypes.c_void_p(hwnd), z_order, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            apply_win11_rounded_corners(self.root)
+        else:
+            self.root.deiconify()
+        self._update_dynamic_texts()
+
     def hide_window(self, manual: bool = False) -> None:
         if manual:
             if self._antigravity_active:
                 self._manual_hide_while_running = True
             self._manual_show_while_closed = False
+            self._manual_show_while_unfocused = False
         self._hidden = True
+        self._hidden_by_focus = False
         self.root.withdraw()
         self._update_tray_tooltip()
 
@@ -877,11 +1044,37 @@ class QuotaWidgetApp:
             self._manual_hide_while_running = False
             if not self._antigravity_active:
                 self._manual_show_while_closed = True
+            elif bool(self.config_data.get("only_when_antigravity_focused", True)):
+                _fg_hwnd, fg_pid, fg_exe, fg_iconic = get_foreground_process_info()
+                if not ((fg_exe in ANTIGRAVITY_EXE_NAMES and not fg_iconic) or fg_pid == os.getpid()):
+                    self._manual_show_while_unfocused = True
         self._hidden = False
-        self.root.deiconify()
-        self.root.lift()
-        self.root.attributes("-topmost", bool(self.config_data.get("topmost", True)))
-        apply_win11_rounded_corners(self.root)
+        self._hidden_by_focus = False
+        if manual or os.name != "nt":
+            self.root.deiconify()
+            self.root.lift()
+            self.root.attributes("-topmost", bool(self.config_data.get("topmost", True)))
+            apply_win11_rounded_corners(self.root)
+        else:
+            hwnd = self._get_hwnd()
+            if hwnd:
+                if self.root.state() == "withdrawn":
+                    self.root.deiconify()
+                u32 = ctypes.windll.user32
+                u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                u32.SetWindowPos.argtypes = [
+                    ctypes.c_void_p, ctypes.c_void_p,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                ]
+                u32.ShowWindow(ctypes.c_void_p(hwnd), SW_SHOWNOACTIVATE)
+                z_order = HWND_TOPMOST if bool(self.config_data.get("topmost", True)) else HWND_NOTOPMOST
+                u32.SetWindowPos(
+                    ctypes.c_void_p(hwnd), z_order, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )
+                apply_win11_rounded_corners(self.root)
+            else:
+                self.root.deiconify()
         # Refresh if no data yet or data is older than 30 seconds
         now = datetime.now(timezone.utc)
         if not self.snapshot or (now - self.snapshot.fetched_at).total_seconds() >= 30:
@@ -889,7 +1082,7 @@ class QuotaWidgetApp:
         self._update_tray_tooltip()
 
     def toggle_visibility(self) -> None:
-        if self._hidden:
+        if self._is_effectively_hidden():
             self.show_window(manual=True)
         else:
             self.hide_window(manual=True)
@@ -1488,6 +1681,55 @@ class QuotaWidgetApp:
         elif not self._hidden and not self._manual_show_while_closed:
             self.hide_window(manual=False)
 
+    def _sync_focus_visibility(self) -> None:
+        if self._quitting or self._hidden or self._drag_origin is not None:
+            return
+
+        if not bool(self.config_data.get("only_when_antigravity_focused", True)):
+            if self._hidden_by_focus:
+                self._show_from_focus()
+            return
+
+        if self._manual_show_while_closed:
+            return
+
+        fg_hwnd, fg_pid, fg_exe, fg_iconic = get_foreground_process_info()
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+        if fg_hwnd is None:
+            # Ignore a single transient null foreground window during focus transitions
+            self._null_fg_ticks += 1
+            if self._null_fg_ticks >= 2 and now_ts >= self._focus_grace_until and not self._manual_show_while_unfocused:
+                self._hide_for_focus()
+            return
+
+        self._null_fg_ticks = 0
+
+        # Foreground is Antigravity (and not minimized) -> show widget without stealing focus
+        if fg_exe in ANTIGRAVITY_EXE_NAMES and not fg_iconic:
+            self._focus_grace_until = 0.0
+            self._manual_show_while_unfocused = False
+            if self._hidden_by_focus:
+                self._show_from_focus()
+            return
+
+        # Foreground is our own widget (clicking, dragging, or opening its settings menu)
+        if fg_pid == os.getpid():
+            return
+
+        # Foreground switched to another application / screen
+        if now_ts < self._focus_grace_until or self._manual_show_while_unfocused:
+            return
+
+        self._hide_for_focus()
+
+    def _tick_focus(self) -> None:
+        if self._quitting:
+            return
+        self._sync_focus_visibility()
+        if not self._quitting:
+            self.root.after(200, self._tick_focus)
+
     def _tick_ui(self) -> None:
         if self._quitting:
             return
@@ -1512,7 +1754,7 @@ class QuotaWidgetApp:
         if not waiting_closed and interval > 0 and self._next_poll_at > 0 and now_ts >= self._next_poll_at and not self._fetching:
             self.trigger_refresh(manual=False)
 
-        if not self._hidden:
+        if not self._is_effectively_hidden():
             self._update_dynamic_texts()
 
         self.root.after(1000 if not self._fetching else 250, self._tick_ui)
