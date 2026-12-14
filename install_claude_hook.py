@@ -49,14 +49,25 @@ def _strip_our_hook(cfg: dict) -> None:
             cfg.pop("hooks")
 
 
+def _resolve_pythonw() -> str:
+    exe = Path(sys.executable)
+    if exe.name.lower() == "python.exe":
+        cand = exe.with_name("pythonw.exe")
+        if cand.is_file():
+            return str(cand)
+    return str(exe)
+
+
 def install() -> None:
+    pyw_exact = _resolve_pythonw()
     body = (
         "' Launch the Claude Code usage widget (called by the SessionStart hook)\r\n"
         'Set WshShell = CreateObject("WScript.Shell")\r\n'
         'Set fso = CreateObject("Scripting.FileSystemObject")\r\n'
         f'appDir = "{APP_DIR}"\r\n'
         "WshShell.CurrentDirectory = appDir\r\n"
-        'pywPath = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%\\Python\\bin\\pythonw.exe")\r\n'
+        f'pywPath = "{pyw_exact}"\r\n'
+        'If Not fso.FileExists(pywPath) Then pywPath = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%\\Python\\bin\\pythonw.exe")\r\n'
         'If Not fso.FileExists(pywPath) Then pywPath = "pythonw.exe"\r\n'
         'WshShell.Run """" & pywPath & """ """ & appDir & "\\claude_quota_widget.pyw""", 0, False\r\n'
     )
