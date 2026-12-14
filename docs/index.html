@@ -1,0 +1,2262 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 실시간 한도량 플로팅 위젯 — Antigravity &amp; Claude Code</title>
+  <meta name="description" content="Antigravity와 Claude Code의 5시간·주간 잔여 한도를 토큰 소모 없이 실시간 표시하는 Windows 10/11 경량 플로팅 위젯. 브라우저에서 직접 체험하고 바로 설치해 보세요." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='14' fill='%23181B24' stroke='%23424C62' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='17' fill='none' stroke='%23303748' stroke-width='6'/%3E%3Cpath d='M 20 44 A 17 17 0 1 1 48 26' fill='none' stroke='%2334D399' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%2360A5FA'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --page-bg: #090b10;
+      --surface: #11141d;
+      --surface-2: #171b27;
+      --border: #252b3b;
+      --border-strong: #343d54;
+      --text: #f3f5f9;
+      --sub: #a0abbe;
+      --muted: #6c778c;
+      --blue: #60a5fa;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --claude: #e8956f;
+      --radius-lg: 18px;
+      --radius-md: 12px;
+      --font-ui: "Pretendard Variable", "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+      --font-num: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      font-family: var(--font-ui);
+      background:
+        radial-gradient(900px 500px at 14% -5%, rgba(96, 165, 250, 0.14), transparent 65%),
+        radial-gradient(760px 460px at 88% 2%, rgba(232, 149, 111, 0.12), transparent 65%),
+        var(--page-bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 22px;
+    }
+
+    /* Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(9, 11, 16, 0.78);
+      border-bottom: 1px solid rgba(37, 43, 59, 0.7);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 62px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-icons {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .brand-icons svg {
+      width: 26px;
+      height: 26px;
+      display: block;
+    }
+
+    .brand-icons svg:last-child {
+      margin-left: -7px;
+      filter: drop-shadow(0 0 4px rgba(0, 0, 0, 0.6));
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 13.5px;
+      color: var(--sub);
+    }
+
+    .nav-links a:hover { color: var(--text); }
+
+    .nav-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: rgba(96, 165, 250, 0.14);
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      color: #dbeafe !important;
+      font-weight: 600;
+      font-size: 13px;
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+
+    .nav-cta:hover {
+      background: rgba(96, 165, 250, 0.24);
+      transform: translateY(-1px);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 42px;
+      text-align: center;
+    }
+
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.28);
+      color: #a7f3d0;
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }
+
+    .pill-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+
+    .hero h1 {
+      margin: 0 auto 16px;
+      max-width: 780px;
+      font-size: clamp(28px, 4.4vw, 48px);
+      line-height: 1.2;
+      letter-spacing: -0.03em;
+      font-weight: 800;
+    }
+
+    .hero h1 .grad {
+      background: linear-gradient(95deg, #60a5fa 0%, #34d399 52%, #e8956f 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .hero p {
+      margin: 0 auto 28px;
+      max-width: 650px;
+      color: var(--sub);
+      font-size: clamp(14.5px, 1.7vw, 17px);
+      word-break: keep-all;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 12px;
+      font-size: 14.5px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      font-family: inherit;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #3b82f6, #10b981);
+      color: #ffffff;
+      box-shadow: 0 10px 28px -10px rgba(59, 130, 246, 0.65);
+    }
+
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 14px 32px -10px rgba(16, 185, 129, 0.6);
+    }
+
+    .btn-secondary {
+      background: var(--surface-2);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .btn-secondary:hover {
+      background: #1f2536;
+      border-color: #4b5675;
+      transform: translateY(-1px);
+    }
+
+    .hero-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px 22px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .hero-metrics span {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hero-metrics strong { color: var(--sub); font-weight: 600; }
+
+    /* Section chrome */
+    section { padding: 48px 0; }
+
+    .section-head {
+      margin-bottom: 24px;
+    }
+
+    .section-eyebrow {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--blue);
+      margin-bottom: 6px;
+    }
+
+    .section-head h2 {
+      margin: 0 0 8px;
+      font-size: clamp(22px, 2.8vw, 30px);
+      letter-spacing: -0.025em;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--sub);
+      font-size: 14.5px;
+      word-break: keep-all;
+    }
+
+    /* Interactive Demo Lab */
+    .demo-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(290px, 0.85fr);
+      gap: 18px;
+      align-items: stretch;
+    }
+
+    .desktop-stage-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.85);
+    }
+
+    .stage-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: #131722;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .stage-toolbar-label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .win-switcher {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .win-tab {
+      border: 1px solid var(--border);
+      background: #191e2c;
+      color: var(--sub);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      font-family: inherit;
+    }
+
+    .win-tab:hover { color: var(--text); border-color: var(--border-strong); }
+
+    .win-tab.active[data-app="antigravity"] {
+      background: rgba(96, 165, 250, 0.16);
+      border-color: rgba(96, 165, 250, 0.5);
+      color: #dbeafe;
+    }
+
+    .win-tab.active[data-app="claude"] {
+      background: rgba(232, 149, 111, 0.16);
+      border-color: rgba(232, 149, 111, 0.5);
+      color: #ffedd5;
+    }
+
+    .win-tab.active[data-app="browser"] {
+      background: rgba(148, 163, 184, 0.16);
+      border-color: rgba(148, 163, 184, 0.5);
+      color: #f1f5f9;
+    }
+
+    .win-tab .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+
+    /* Simulated Windows 11 Desktop Canvas */
+    .desktop-canvas {
+      position: relative;
+      flex: 1;
+      min-height: 470px;
+      background:
+        radial-gradient(circle at 20% 25%, rgba(59, 130, 246, 0.18), transparent 45%),
+        radial-gradient(circle at 80% 75%, rgba(16, 185, 129, 0.13), transparent 45%),
+        linear-gradient(160deg, #0d1220 0%, #111827 55%, #0c101a 100%);
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .mock-app-window {
+      position: absolute;
+      inset: 18px 18px 56px 18px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      background: rgba(15, 19, 29, 0.92);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .mock-app-header {
+      height: 34px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 12px;
+      color: var(--sub);
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .mock-app-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+
+    .mock-win-btns {
+      display: inline-flex;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .mock-app-body {
+      flex: 1;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #8b97ad;
+    }
+
+    .mock-chat-bubble {
+      max-width: 78%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      font-family: var(--font-ui);
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+
+    .mock-chat-bubble.user {
+      align-self: flex-end;
+      background: rgba(96, 165, 250, 0.14);
+      border-color: rgba(96, 165, 250, 0.25);
+      color: #e0f2fe;
+    }
+
+    .mock-chat-bubble.claude-user {
+      align-self: flex-end;
+      background: rgba(232, 149, 111, 0.16);
+      border-color: rgba(232, 149, 111, 0.3);
+      color: #ffedd5;
+    }
+
+    .mock-browser-bar {
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.05);
+      color: #94a3b8;
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mock-hint-banner {
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: rgba(52, 211, 153, 0.08);
+      border: 1px dashed rgba(52, 211, 153, 0.32);
+      color: #a7f3d0;
+      font-family: var(--font-ui);
+      font-size: 12px;
+    }
+
+    /* Simulated Windows 11 Taskbar */
+    .mock-taskbar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 40px;
+      background: rgba(12, 15, 23, 0.92);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      font-size: 11.5px;
+      color: var(--sub);
+    }
+
+    .taskbar-center {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tb-app-pill {
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid transparent;
+      font-size: 11.5px;
+      color: var(--sub);
+      cursor: pointer;
+    }
+
+    .tb-app-pill.active {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.16);
+      color: var(--text);
+    }
+
+    .tray-area {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tray-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: var(--text);
+      font-size: 11px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .tray-btn:hover { background: rgba(255, 255, 255, 0.12); }
+
+    .tray-btn svg { width: 15px; height: 15px; }
+
+    /* ============================================================
+       AUTHENTIC FLOATING WIDGET REPLICA
+       ============================================================ */
+    .floating-widget {
+      position: absolute;
+      z-index: 20;
+      border-radius: 10px;
+      border: 1px solid var(--w-border);
+      background: var(--w-bg);
+      color: var(--w-text);
+      box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+      cursor: grab;
+      transform-origin: bottom right;
+      transition: opacity 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+      font-family: var(--font-ui);
+    }
+
+    .floating-widget:active { cursor: grabbing; }
+
+    .floating-widget.hidden-by-focus {
+      opacity: 0 !important;
+      pointer-events: none;
+      transform: scale(0.95) translateY(6px);
+    }
+
+    /* Dark / Light authentic palettes from real Python code */
+    .floating-widget[data-theme="dark"] {
+      --w-bg: #16181f;
+      --w-card: #1e212b;
+      --w-border: #2d3242;
+      --w-divider: #262a36;
+      --w-text: #f3f4f6;
+      --w-sub: #9ca3af;
+      --w-muted: #6b7280;
+      --w-track: #2b3040;
+      --w-btn-bg: #232734;
+      --w-btn-hover: #2f3547;
+      --w-ok: #34d399;
+      --w-warn: #fbbf24;
+      --w-danger: #f87171;
+    }
+
+    .floating-widget[data-theme="light"] {
+      --w-bg: #f8fafc;
+      --w-card: #ffffff;
+      --w-border: #cbd5e1;
+      --w-divider: #e2e8f0;
+      --w-text: #0f172a;
+      --w-sub: #475569;
+      --w-muted: #94a3b8;
+      --w-track: #e2e8f0;
+      --w-btn-bg: #eff3f8;
+      --w-btn-hover: #e2e8f0;
+      --w-ok: #10b981;
+      --w-warn: #d97706;
+      --w-danger: #ef4444;
+    }
+
+    .floating-widget[data-widget="antigravity"][data-theme="dark"] { --w-accent: #60a5fa; }
+    .floating-widget[data-widget="antigravity"][data-theme="light"] { --w-accent: #2563eb; }
+    .floating-widget[data-widget="claude"][data-theme="dark"] { --w-accent: #e8956f; }
+    .floating-widget[data-widget="claude"][data-theme="light"] { --w-accent: #c2410c; }
+
+    /* Compact layout */
+    .w-compact {
+      padding: 8px 11px 9px;
+      width: 316px;
+    }
+
+    .w-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 5px;
+    }
+
+    .w-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .w-dot {
+      font-size: 9px;
+      line-height: 1;
+    }
+
+    .w-group-btn {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: var(--w-text);
+      font-family: var(--font-num);
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .w-group-btn.clickable:hover { color: var(--w-accent); }
+
+    .w-ctrls {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .w-icon-btn {
+      background: transparent;
+      border: none;
+      color: var(--w-sub);
+      font-family: var(--font-num);
+      font-size: 13px;
+      line-height: 1;
+      padding: 3px 5px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+
+    .w-icon-btn:hover {
+      background: var(--w-btn-hover);
+      color: var(--w-text);
+    }
+
+    .w-compact-metrics {
+      display: grid;
+      grid-template-columns: 1fr 1px 1fr;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .w-vdiv {
+      height: 30px;
+      background: var(--w-divider);
+    }
+
+    .w-slot-hdr {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px;
+      margin-bottom: 4px;
+    }
+
+    .w-slot-left {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 5px;
+    }
+
+    .w-slot-title {
+      font-size: 11px;
+      color: var(--w-sub);
+    }
+
+    .w-slot-pct {
+      font-family: var(--font-num);
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+
+    .w-slot-cd {
+      font-family: var(--font-num);
+      font-size: 10.5px;
+      color: var(--w-muted);
+    }
+
+    .w-bar-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--w-track);
+      overflow: hidden;
+    }
+
+    .w-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.2s ease, background-color 0.2s ease;
+    }
+
+    /* Expanded layout */
+    .w-expanded {
+      padding: 12px 13px 11px;
+      width: 322px;
+    }
+
+    .w-exp-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 9px;
+    }
+
+    .w-exp-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--w-text);
+    }
+
+    .w-card {
+      background: var(--w-card);
+      border: 1px solid var(--w-divider);
+      border-radius: 8px;
+      padding: 9px 11px;
+      margin-bottom: 8px;
+    }
+
+    .w-card-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+
+    .w-card-name {
+      font-family: var(--font-num);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--w-text);
+    }
+
+    .w-pin-badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--w-btn-bg);
+      color: var(--w-accent);
+      font-weight: 600;
+    }
+
+    .w-pin-btn {
+      font-size: 10px;
+      padding: 2px 5px;
+      border-radius: 5px;
+      background: transparent;
+      border: none;
+      color: var(--w-muted);
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .w-pin-btn:hover { color: var(--w-text); }
+
+    .w-card-summary {
+      font-family: var(--font-num);
+      font-size: 10px;
+      color: var(--w-muted);
+      margin-bottom: 7px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .w-bucket { margin-top: 8px; }
+    .w-bucket:first-of-type { margin-top: 2px; }
+
+    .w-bucket-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 4px;
+    }
+
+    .w-bucket-lbl {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--w-sub);
+    }
+
+    .w-bucket-pct {
+      font-family: var(--font-num);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .w-bucket .w-bar-track { height: 7px; margin-bottom: 3px; }
+
+    .w-bucket-sub {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+    }
+
+    .w-bucket-cd { color: var(--w-sub); }
+    .w-bucket-reset { color: var(--w-muted); }
+
+    .w-footer {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--w-muted);
+      margin-top: 4px;
+    }
+
+    /* Hidden state notice toast inside desktop stage */
+    .stage-toast {
+      position: absolute;
+      right: 16px;
+      bottom: 52px;
+      z-index: 15;
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: rgba(22, 24, 31, 0.92);
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      color: #dbeafe;
+      font-size: 12px;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+    }
+
+    .stage-toast.show { display: inline-flex; }
+
+    /* Controls Panel */
+    .controls-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 15px;
+    }
+
+    .ctrl-title {
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .ctrl-title small {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .ctrl-group {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .ctrl-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--sub);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .ctrl-label span.val {
+      font-family: var(--font-num);
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .seg {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+    }
+
+    .seg.quad { grid-template-columns: repeat(4, 1fr); }
+
+    .seg button {
+      padding: 7px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--sub);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.14s ease;
+    }
+
+    .seg button:hover { color: var(--text); border-color: var(--border-strong); }
+
+    .seg button.active {
+      background: rgba(96, 165, 250, 0.18);
+      border-color: rgba(96, 165, 250, 0.55);
+      color: #eff6ff;
+    }
+
+    .seg button.active.claude-accent {
+      background: rgba(232, 149, 111, 0.2);
+      border-color: rgba(232, 149, 111, 0.6);
+      color: #ffedd5;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: #60a5fa;
+      cursor: pointer;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .toggle-row input { width: 16px; height: 16px; accent-color: #34d399; cursor: pointer; }
+
+    .demo-tip {
+      margin-top: auto;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    /* Engineering Story Cards */
+    .cards-4 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .feature-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 22px;
+      transition: border-color 0.16s ease, transform 0.16s ease;
+    }
+
+    .feature-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+    }
+
+    .feature-num {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--emerald);
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+      padding: 3px 9px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    .feature-card h3 {
+      margin: 0 0 8px;
+      font-size: 17px;
+      letter-spacing: -0.02em;
+    }
+
+    .feature-card p {
+      margin: 0 0 12px;
+      color: var(--sub);
+      font-size: 13.5px;
+      word-break: keep-all;
+    }
+
+    .tech-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tech-tags code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+    }
+
+    /* Two Widgets Comparison */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .app-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .app-card-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .app-card-head svg { width: 40px; height: 40px; flex-shrink: 0; }
+
+    .app-card-head h3 { margin: 0; font-size: 18px; }
+    .app-card-head span { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
+
+    .app-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13.5px;
+      color: var(--sub);
+    }
+
+    .app-list li {
+      padding-left: 18px;
+      position: relative;
+      word-break: keep-all;
+    }
+
+    .app-list li::before {
+      content: "✓";
+      position: absolute;
+      left: 0;
+      color: var(--emerald);
+      font-weight: 700;
+    }
+
+    /* Install Section */
+    .install-box {
+      background: linear-gradient(180deg, rgba(23, 27, 39, 0.9), rgba(17, 20, 29, 0.95));
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 26px;
+    }
+
+    .steps-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+
+    .step-item {
+      background: rgba(9, 11, 16, 0.55);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+
+    .step-badge {
+      display: inline-flex;
+      width: 24px;
+      height: 24px;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: rgba(96, 165, 250, 0.18);
+      color: #93c5fd;
+      font-weight: 700;
+      font-size: 12.5px;
+      margin-bottom: 8px;
+    }
+
+    .step-item h4 { margin: 0 0 6px; font-size: 15px; }
+    .step-item p { margin: 0; font-size: 13px; color: var(--sub); word-break: keep-all; }
+
+    .prereq-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .cmd-card {
+      background: #0b0e16;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .cmd-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 12px;
+      color: var(--sub);
+      font-weight: 600;
+    }
+
+    .copy-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--sub);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .copy-btn:hover { color: var(--text); }
+
+    .cmd-code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #a7f3d0;
+      word-break: break-all;
+    }
+
+    .install-cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-top: 20px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    .install-meta {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    footer {
+      padding: 32px 0 48px;
+      border-top: 1px solid rgba(37, 43, 59, 0.7);
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+
+    @media (max-width: 920px) {
+      .demo-grid, .cards-4, .compare-grid, .steps-3, .prereq-grid {
+        grid-template-columns: 1fr;
+      }
+      .desktop-canvas { min-height: 440px; }
+      .nav-links a:not(.nav-cta) { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#">
+        <span class="brand-icons" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <rect x="3" y="3" width="58" height="58" rx="14" fill="#181B24" stroke="#424C62" stroke-width="2.5"/>
+            <circle cx="32" cy="32" r="17" fill="none" stroke="#303748" stroke-width="6"/>
+            <path d="M 20 44 A 17 17 0 1 1 48 26" fill="none" stroke="#34D399" stroke-width="6" stroke-linecap="round"/>
+            <circle cx="32" cy="32" r="6" fill="#60A5FA"/>
+          </svg>
+          <svg viewBox="0 0 64 64">
+            <rect x="3" y="3" width="58" height="58" rx="14" fill="#181B24" stroke="#624C42" stroke-width="2.5"/>
+            <circle cx="32" cy="32" r="17" fill="none" stroke="#483730" stroke-width="6"/>
+            <path d="M 20 44 A 17 17 0 1 1 45 21" fill="none" stroke="#D97757" stroke-width="6" stroke-linecap="round"/>
+            <circle cx="32" cy="32" r="6" fill="#F0B48C"/>
+          </svg>
+        </span>
+        <span>AI 실시간 한도량 위젯</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#demo">인터랙티브 체험</a>
+        <a href="#engineering">문제 해결</a>
+        <a href="#widgets">지원 앱</a>
+        <a href="#install">설치 가이드</a>
+        <a class="nav-cta" href="./downloads/ai-quota-widgets.zip" download>ZIP 다운로드</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="pill-badge">
+          <span class="pill-dot"></span>
+          <span>Vibe Coding Challenge 출품작 · Windows 10/11 Desktop Utility</span>
+        </div>
+        <h1>
+          작업 흐름을 끊지 않는<br />
+          <span class="grad">AI 실시간 한도량 플로팅 위젯</span>
+        </h1>
+        <p>
+          <strong>Antigravity</strong>와 <strong>Claude Code</strong>의 5시간·주간 잔여 한도를 토큰 소모 없이 한눈에 확인합니다.
+          백그라운드 상주 없이 앱을 켤 때만 실행되고, 다른 화면으로 전환하면 자동으로 숨겨집니다.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="./downloads/ai-quota-widgets.zip" download>
+            ⬇ Windows 배포판 ZIP 다운로드
+          </a>
+          <a class="btn btn-secondary" href="#demo">
+            ▶ 브라우저에서 위젯 체험하기
+          </a>
+          <a class="btn btn-secondary" id="githubRepoBtn" href="#install">
+            설치 방법 보기
+          </a>
+        </div>
+        <div class="hero-metrics">
+          <span>● <strong>토큰 소모 0</strong> (공식 CLI/OAuth 조회)</span>
+          <span>● <strong>상주 프로세스 0</strong> (Sidecar · SessionStart 연동)</span>
+          <span>● <strong>콘솔 번쩍임 0</strong> (Win32 ConPTY + 숨김 데스크톱)</span>
+          <span>● <strong>의존성 1개</strong> (Python + Pillow)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Simulator -->
+    <section id="demo">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Interactive Preview</div>
+          <h2>설치 없이 실제 위젯 동작 체험하기</h2>
+          <p>
+            아래 Windows 데스크톱 화면에서 위젯을 <strong>직접 드래그</strong>하거나 <strong>더블클릭(미니↔상세 전환)</strong>해 보세요.
+            상단의 활성 창을 <strong>Chrome 브라우저</strong>로 전환하면 다른 앱을 가리지 않고 자동 숨김되는 동작도 바로 체험할 수 있습니다.
+          </p>
+        </div>
+
+        <div class="demo-grid">
+          <!-- Simulated Desktop Stage -->
+          <div class="desktop-stage-card">
+            <div class="stage-toolbar">
+              <span class="stage-toolbar-label">활성 창 전환 시뮬레이션</span>
+              <div class="win-switcher" role="tablist" aria-label="활성 창 전환">
+                <button class="win-tab active" data-app="antigravity" type="button">
+                  <span class="dot" style="background:#60a5fa"></span>Antigravity 창
+                </button>
+                <button class="win-tab" data-app="claude" type="button">
+                  <span class="dot" style="background:#e8956f"></span>Claude Code 창
+                </button>
+                <button class="win-tab" data-app="browser" type="button">
+                  <span class="dot" style="background:#94a3b8"></span>Chrome (다른 앱)
+                </button>
+              </div>
+            </div>
+
+            <div class="desktop-canvas" id="desktopCanvas">
+              <!-- Mock background window -->
+              <div class="mock-app-window" id="mockAppWindow">
+                <div class="mock-app-header">
+                  <span class="mock-app-title" id="mockAppTitle">Antigravity — 한도량 표시</span>
+                  <span class="mock-win-btns">─ &nbsp; □ &nbsp; ✕</span>
+                </div>
+                <div class="mock-app-body" id="mockAppBody"></div>
+              </div>
+
+              <!-- Authentic Draggable Floating Widget -->
+              <div class="floating-widget" id="floatingWidget" data-widget="antigravity" data-theme="dark" style="right: 26px; bottom: 56px; opacity: 0.94;"></div>
+
+              <!-- Auto-hide status toast -->
+              <div class="stage-toast" id="stageToast">
+                <span>👁</span>
+                <span id="stageToastText">다른 화면으로 전환되어 위젯이 자동 숨김되었습니다. (프로세스 유지)</span>
+              </div>
+
+              <!-- Simulated Windows 11 Taskbar -->
+              <div class="mock-taskbar">
+                <div class="taskbar-center">
+                  <button class="tb-app-pill active" data-tb="antigravity" type="button">Antigravity</button>
+                  <button class="tb-app-pill" data-tb="claude" type="button">Claude</button>
+                  <button class="tb-app-pill" data-tb="browser" type="button">Chrome</button>
+                </div>
+                <div class="tray-area">
+                  <button class="tray-btn" id="trayPeekBtn" type="button" title="시스템 트레이 아이콘 클릭 — 숨김/임시 보기 토글">
+                    <svg viewBox="0 0 64 64" id="traySvg">
+                      <rect x="3" y="3" width="58" height="58" rx="14" fill="#181B24" stroke="#424C62" stroke-width="3"/>
+                      <circle cx="32" cy="32" r="17" fill="none" stroke="#303748" stroke-width="6"/>
+                      <path d="M 20 44 A 17 17 0 1 1 48 26" fill="none" stroke="#34D399" stroke-width="6" stroke-linecap="round"/>
+                      <circle cx="32" cy="32" r="6" fill="#60A5FA"/>
+                    </svg>
+                    <span id="trayStatusLabel">트레이</span>
+                  </button>
+                  <span id="taskbarClock">16:00</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Controls Panel -->
+          <aside class="controls-panel" aria-label="위젯 시뮬레이터 설정">
+            <div class="ctrl-title">
+              <span>위젯 실시간 설정</span>
+              <small>우클릭 메뉴 기능 동일</small>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">위젯 종류</span>
+              <div class="seg" id="ctrlWidget">
+                <button type="button" class="active" data-val="antigravity">Antigravity</button>
+                <button type="button" data-val="claude">Claude Code</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">표시 모드 <span class="val" id="valMode">미니</span></span>
+              <div class="seg" id="ctrlMode">
+                <button type="button" class="active" data-val="compact">미니 모드</button>
+                <button type="button" data-val="expanded">상세 모드</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">테마</span>
+              <div class="seg" id="ctrlTheme">
+                <button type="button" class="active" data-val="dark">다크 모드</button>
+                <button type="button" data-val="light">라이트 모드</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">투명도 <span class="val" id="valOpacity">94%</span></span>
+              <div class="seg quad" id="ctrlOpacity">
+                <button type="button" data-val="1">100%</button>
+                <button type="button" class="active" data-val="0.94">94%</button>
+                <button type="button" data-val="0.85">85%</button>
+                <button type="button" data-val="0.75">75%</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <label class="ctrl-label" for="slider5h">5시간 한도 잔여량 <span class="val" id="val5h">84.4%</span></label>
+              <input id="slider5h" type="range" min="0" max="100" step="0.5" value="84.4" />
+            </div>
+
+            <div class="ctrl-group">
+              <label class="ctrl-label" for="sliderWeekly">주간 한도 잔여량 <span class="val" id="valWeekly">43.2%</span></label>
+              <input id="sliderWeekly" type="range" min="0" max="100" step="0.5" value="43.2" />
+            </div>
+
+            <div class="ctrl-group">
+              <label class="ctrl-label" for="sliderScale">위젯 크기 배율 <span class="val" id="valScale">100%</span></label>
+              <input id="sliderScale" type="range" min="75" max="125" step="5" value="100" />
+            </div>
+
+            <label class="toggle-row">
+              <span>해당 앱 화면 볼 때만 표시</span>
+              <input type="checkbox" id="chkFocusHide" checked />
+            </label>
+
+            <label class="toggle-row" id="rowShowUsed" style="display:none;">
+              <span>사용량(%)으로 표시 (Claude)</span>
+              <input type="checkbox" id="chkShowUsed" />
+            </label>
+
+            <div class="demo-tip">
+              💡 <strong>체험 팁:</strong> 잔여량을 <strong>50% 미만(주황)</strong> · <strong>20% 미만(빨강)</strong>으로 내려보거나, 미니 모드 왼쪽 <strong>Gemini</strong> 라벨을 눌러 모델을 전환해 보세요.
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Engineering Story -->
+    <section id="engineering">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Vibe Coding Journey</div>
+          <h2>실사용 중 부딪힌 4가지 문제를 직접 해결했습니다</h2>
+          <p>단순히 게이지 UI만 그린 것이 아니라, 매일 쓰면서 불편했던 OS·프로세스 레벨의 문제들을 끝까지 파고들어 고쳤습니다.</p>
+        </div>
+
+        <div class="cards-4">
+          <article class="feature-card">
+            <span class="feature-num">SOLVED 01</span>
+            <h3>토큰 소모 없는 실시간 한도 조회</h3>
+            <p>
+              AI 에이전트로 작업하다가 갑자기 한도에 걸려 흐름이 끊기는 문제를 해결하기 위해,
+              Antigravity는 공식 CLI <code>/usage</code> JSON 출력을, Claude Code는 CLI OAuth 자격 증명으로
+              <code>/api/oauth/usage</code>를 직접 조회해 대화 토큰을 전혀 소모하지 않습니다.
+            </p>
+            <div class="tech-tags">
+              <code>agy -p "/usage" --output-format json</code>
+              <code>OAuth Auto-Refresh</code>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-num">SOLVED 02</span>
+            <h3>백그라운드 상주 없는 On-Demand 자동 실행·종료</h3>
+            <p>
+              Windows 시작프로그램에 위젯을 계속 띄워두는 대신, Antigravity 공식 <strong>Sidecar</strong>와
+              Claude Code <strong>SessionStart 훅</strong>에 연동했습니다. 앱을 켤 때만 위젯 프로세스가 새로 뜨고,
+              앱이 닫히면 상위 호스트·창 상태를 감지해 트레이 아이콘까지 정리하며 완전히 종료됩니다.
+            </p>
+            <div class="tech-tags">
+              <code>Antigravity Sidecar</code>
+              <code>Claude SessionStart Hook</code>
+              <code>Single-Instance Mutex</code>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-num">SOLVED 03</span>
+            <h3>15분마다 번쩍이던 검은 콘솔 창 완전 차단</h3>
+            <p>
+              <code>CREATE_NO_WINDOW</code>만으로는 <code>agy.exe</code> 내부 자동 업데이터(15분 주기)가 띄우는
+              손자 <code>conhost.exe</code> 콘솔 창을 막지 못하는 문제를 Win32 이벤트 훅으로 원인 규명하고,
+              <strong>ConPTY + 숨김 데스크톱(<code>CreateDesktopW</code>)</strong> 격리 실행으로 번쩍임을 0으로 줄였습니다.
+            </p>
+            <div class="tech-tags">
+              <code>Win32 CreateDesktopW</code>
+              <code>ConPTY</code>
+              <code>CancelIoEx</code>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-num">SOLVED 04</span>
+            <h3>다른 화면 가리지 않는 활성 창 연동 &amp; 멀티 모니터</h3>
+            <p>
+              항상 위(Always on Top) 위젯이 브라우저나 문서를 가리는 불편을 없애기 위해
+              <code>GetForegroundWindow</code>를 200ms마다 감시해 다른 앱으로 전환하면 즉시 숨기고,
+              돌아오면 <code>SW_SHOWNOACTIVATE</code>로 키보드 포커스를 뺏지 않고 복귀시킵니다.
+            </p>
+            <div class="tech-tags">
+              <code>SW_SHOWNOACTIVATE</code>
+              <code>Per-Monitor DPI v2</code>
+              <code>Win11 Rounded Corners</code>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Two Widgets Overview -->
+    <section id="widgets">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Two Widgets, One Installer</div>
+          <h2>Antigravity &amp; Claude Code 통합 패키지</h2>
+          <p>공통 시스템 트레이와 유틸리티를 공유하는 하나의 프로젝트로, 설치 시 원하는 위젯만 골라 활성화할 수 있습니다.</p>
+        </div>
+
+        <div class="compare-grid">
+          <div class="app-card">
+            <div class="app-card-head">
+              <svg viewBox="0 0 64 64" aria-hidden="true">
+                <rect x="3" y="3" width="58" height="58" rx="14" fill="#181B24" stroke="#424C62" stroke-width="2.5"/>
+                <circle cx="32" cy="32" r="17" fill="none" stroke="#303748" stroke-width="6"/>
+                <path d="M 20 44 A 17 17 0 1 1 48 26" fill="none" stroke="#34D399" stroke-width="6" stroke-linecap="round"/>
+                <circle cx="32" cy="32" r="6" fill="#60A5FA"/>
+              </svg>
+              <div>
+                <h3>Antigravity 한도 위젯</h3>
+                <span>antigravity_quota_widget.pyw</span>
+              </div>
+            </div>
+            <ul class="app-list">
+              <li><strong>Gemini Models / Claude·GPT</strong> 모델 그룹별 5시간·주간 한도 표시</li>
+              <li>Antigravity 공식 Sidecar 자동 시작 &amp; 종료 시 자동 종료</li>
+              <li>ConPTY + 숨김 Win32 데스크톱 격리로 15분 업데이터 콘솔 창 차단</li>
+              <li>Antigravity 화면 볼 때만 표시 (포커스 비침해 복귀)</li>
+              <li>리셋 시각 도래 시 자동 재조회 · 다크/라이트 테마 · 투명도 · 위치 저장</li>
+            </ul>
+          </div>
+
+          <div class="app-card">
+            <div class="app-card-head">
+              <svg viewBox="0 0 64 64" aria-hidden="true">
+                <rect x="3" y="3" width="58" height="58" rx="14" fill="#181B24" stroke="#624C42" stroke-width="2.5"/>
+                <circle cx="32" cy="32" r="17" fill="none" stroke="#483730" stroke-width="6"/>
+                <path d="M 20 44 A 17 17 0 1 1 45 21" fill="none" stroke="#D97757" stroke-width="6" stroke-linecap="round"/>
+                <circle cx="32" cy="32" r="6" fill="#F0B48C"/>
+              </svg>
+              <div>
+                <h3>Claude Code 한도 위젯</h3>
+                <span>claude_quota_widget.pyw</span>
+              </div>
+            </div>
+            <ul class="app-list">
+              <li>5시간 한도, 주간 전체 한도 및 <strong>Sonnet / Opus 주간 세부 한도</strong> 표시</li>
+              <li>Claude Code <code>SessionStart</code> 훅 자동 시작 &amp; 15초 유예 후 자동 종료</li>
+              <li>잔여량(%) / <strong>사용량(%) 전환</strong> (<code>/usage</code> 스타일 표시 지원)</li>
+              <li>Claude 창이 있는 <strong>모니터 자동 추적</strong> 및 활성 창 연동 자동 숨김</li>
+              <li>위젯 <strong>모서리 드래그 크기 조절</strong> (0.5x ~ 1.6x) 및 만료 토큰 자동 갱신</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install Guide -->
+    <section id="install">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Quick Start</div>
+          <h2>Windows 10/11 원클릭 설치 가이드</h2>
+          <p>미서명 EXE 보안 경고 없이 투명한 Python 소스와 원클릭 설치 스크립트로 1분 안에 설치·제거할 수 있습니다.</p>
+        </div>
+
+        <div class="install-box">
+          <div class="steps-3">
+            <div class="step-item">
+              <span class="step-badge">1</span>
+              <h4>ZIP 다운로드 및 압축 해제</h4>
+              <p>아래 버튼으로 배포판 ZIP을 받아 계속 보관할 폴더(예: <code>C:\Tools\ai-quota-widgets</code>)에 압축을 풉니다.</p>
+            </div>
+            <div class="step-item">
+              <span class="step-badge">2</span>
+              <h4><code>설치.bat</code> 더블클릭</h4>
+              <p>Python 3.10+와 <code>Pillow</code>를 자동 확인·설치하고, 원하는 위젯(1: Antigravity / 2: Claude / 3: 둘 다)을 선택합니다.</p>
+            </div>
+            <div class="step-item">
+              <span class="step-badge">3</span>
+              <h4>앱 실행하면 자동 표시</h4>
+              <p>Antigravity 또는 Claude Code를 실행하면 위젯이 자동으로 뜹니다. 제거할 때는 <code>제거.bat</code>을 실행하면 깔끔히 해제됩니다.</p>
+            </div>
+          </div>
+
+          <div class="prereq-grid">
+            <div class="cmd-card">
+              <div class="cmd-card-top">
+                <span>사전 조건 ① Antigravity CLI 설치 (최초 1회)</span>
+                <button class="copy-btn" type="button" data-copy="irm https://antigravity.google/cli/install.ps1 | iex">복사</button>
+              </div>
+              <div class="cmd-code">irm https://antigravity.google/cli/install.ps1 | iex</div>
+            </div>
+            <div class="cmd-card">
+              <div class="cmd-card-top">
+                <span>사전 조건 ② Claude Code CLI 설치 후 /login (최초 1회)</span>
+                <button class="copy-btn" type="button" data-copy="irm https://claude.ai/install.ps1 | iex">복사</button>
+              </div>
+              <div class="cmd-code">irm https://claude.ai/install.ps1 | iex</div>
+            </div>
+          </div>
+
+          <div class="install-cta-row">
+            <div class="install-meta">
+              요구 사항: Windows 10/11 · Python 3.10+ (미설치 시 <code>설치.bat</code>에서 <code>winget</code> 자동 설치 지원) · Pillow
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <a class="btn btn-primary" href="./downloads/ai-quota-widgets.zip" download>
+                ⬇ ai-quota-widgets.zip 다운로드
+              </a>
+              <a class="btn btn-secondary" id="githubFooterBtn" href="#demo">
+                ↑ 시뮬레이터로 돌아가기
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      AI 실시간 한도량 플로팅 위젯 (Antigravity &amp; Claude Code) · Built with Python, Tkinter &amp; Win32 API
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      // Auto-detect GitHub repository URL when hosted on GitHub Pages (*.github.io/<repo>/)
+      const host = window.location.hostname || "";
+      if (host.endsWith(".github.io")) {
+        const owner = host.replace(/\.github\.io$/, "");
+        const segs = window.location.pathname.split("/").filter(Boolean);
+        const repoUrl = segs.length > 0
+          ? `https://github.com/${owner}/${segs[0]}`
+          : `https://github.com/${owner}`;
+        const heroBtn = document.getElementById("githubRepoBtn");
+        const footerBtn = document.getElementById("githubFooterBtn");
+        if (heroBtn) {
+          heroBtn.href = repoUrl;
+          heroBtn.target = "_blank";
+          heroBtn.rel = "noopener noreferrer";
+          heroBtn.textContent = "GitHub 소스 코드 보기 ↗";
+        }
+        if (footerBtn) {
+          footerBtn.href = repoUrl;
+          footerBtn.target = "_blank";
+          footerBtn.rel = "noopener noreferrer";
+          footerBtn.textContent = "GitHub 저장소 열기 ↗";
+        }
+      }
+
+      // Copy buttons
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const text = btn.getAttribute("data-copy") || "";
+          try {
+            await navigator.clipboard.writeText(text);
+            const prev = btn.textContent;
+            btn.textContent = "복사됨!";
+            setTimeout(() => { btn.textContent = prev; }, 1400);
+          } catch (_) {
+            btn.textContent = "수동 복사";
+          }
+        });
+      });
+
+      // Live taskbar clock
+      function updateClock() {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        const el = document.getElementById("taskbarClock");
+        if (el) el.textContent = `${hh}:${mm}`;
+      }
+      updateClock();
+      setInterval(updateClock, 15000);
+
+      // ============================================================
+      // Interactive Widget State
+      // ============================================================
+      const state = {
+        widget: "antigravity",     // "antigravity" | "claude"
+        activeWindow: "antigravity", // "antigravity" | "claude" | "browser"
+        expanded: false,
+        theme: "dark",
+        opacity: 0.94,
+        scale: 1.0,
+        focusHide: true,
+        showUsed: false,
+        manualHidden: false,
+        manualPeek: false,
+        fetching: false,
+        spinIdx: 0,
+        lastRefreshSec: 12,
+        primaryGroup: 0, // 0: Gemini Models, 1: Claude and GPT models
+        rem5h: 84.4,
+        remWeekly: 43.2,
+        // Countdown seconds remaining
+        cd5hSec: 3 * 3600 + 42 * 60 + 18,
+        cdWeeklySec: 2 * 86400 + 14 * 3600 + 19 * 60,
+        cdSonnetSec: 4 * 86400 + 8 * 3600,
+      };
+
+      const SPINNER = ["◐", "◓", "◑", "◒"];
+
+      const widgetEl = document.getElementById("floatingWidget");
+      const canvasEl = document.getElementById("desktopCanvas");
+      const mockTitleEl = document.getElementById("mockAppTitle");
+      const mockBodyEl = document.getElementById("mockAppBody");
+      const toastEl = document.getElementById("stageToast");
+      const toastTextEl = document.getElementById("stageToastText");
+      const traySvgEl = document.getElementById("traySvg");
+      const trayLabelEl = document.getElementById("trayStatusLabel");
+
+      function colorForPct(pct, theme) {
+        if (theme === "light") {
+          if (pct >= 50) return "#10b981";
+          if (pct >= 20) return "#d97706";
+          return "#ef4444";
+        }
+        if (pct >= 50) return "#34d399";
+        if (pct >= 20) return "#fbbf24";
+        return "#f87171";
+      }
+
+      function fmtPct(pct) {
+        if (pct >= 99.95) return "100%";
+        if (pct <= 0.05) return "0%";
+        return `${pct.toFixed(1)}%`;
+      }
+
+      function fmtCountdown(sec, compact) {
+        sec = Math.max(0, Math.floor(sec));
+        const days = Math.floor(sec / 86400);
+        const rem1 = sec % 86400;
+        const hours = Math.floor(rem1 / 3600);
+        const rem2 = rem1 % 3600;
+        const mins = Math.floor(rem2 / 60);
+        const s = rem2 % 60;
+        if (compact) {
+          if (days > 0) return `${days}d ${hours}h`;
+          if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+          if (mins > 0) return `${mins}m ${String(s).padStart(2, "0")}s`;
+          return `${s}s`;
+        }
+        if (days > 0) return `${days}일 ${hours}시간 남음`;
+        if (hours > 0) return `${hours}시간 ${mins}분 남음`;
+        if (mins > 0) return `${mins}분 ${String(s).padStart(2, "0")}초 남음`;
+        return `${s}초 남음`;
+      }
+
+      function fmtResetLocal(sec) {
+        const target = new Date(Date.now() + sec * 1000);
+        const now = new Date();
+        const hh = String(target.getHours()).padStart(2, "0");
+        const mm = String(target.getMinutes()).padStart(2, "0");
+        const wds = ["일", "월", "화", "수", "목", "금", "토"];
+        if (target.toDateString() === now.toDateString()) {
+          return `오늘 ${hh}:${mm} 리셋`;
+        }
+        const diffDays = Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+        if (diffDays === 1) return `내일 ${hh}:${mm} 리셋`;
+        return `${String(target.getMonth() + 1).padStart(2, "0")}/${String(target.getDate()).padStart(2, "0")}(${wds[target.getDay()]}) ${hh}:${mm} 리셋`;
+      }
+
+      function getAntigravityGroups() {
+        return [
+          {
+            name: "Gemini Models",
+            shortName: "Gemini",
+            summary: "Gemini 4 Neon · Gemini 4 Flash · Gemini 3.5 Pro",
+            fiveHour: { rem: state.rem5h, cd: state.cd5hSec },
+            weekly: { rem: state.remWeekly, cd: state.cdWeeklySec },
+          },
+          {
+            name: "Claude and GPT models",
+            shortName: "Claude·GPT",
+            summary: "Claude Opus · Claude Sonnet · GPT-5",
+            fiveHour: { rem: Math.min(100, state.rem5h + 15.6), cd: state.cd5hSec + 1800 },
+            weekly: { rem: Math.min(100, state.remWeekly + 48.0), cd: state.cdWeeklySec + 86400 },
+          },
+        ];
+      }
+
+      function shouldHideForFocus() {
+        if (state.manualHidden) return true;
+        if (!state.focusHide) return false;
+        if (state.manualPeek) return false;
+        return state.activeWindow !== state.widget;
+      }
+
+      function renderMockWindow() {
+        const app = state.activeWindow;
+        if (app === "antigravity") {
+          mockTitleEl.textContent = "Antigravity — 한도량 표시";
+          mockBodyEl.innerHTML = `
+            <div class="mock-hint-banner">
+              ✓ 현재 <strong>Antigravity 창</strong>이 활성화되어 있습니다. 우측 하단 위젯을 드래그하거나 더블클릭해 보세요.
+            </div>
+            <div class="mock-chat-bubble user">다른 화면으로 전환될 때에도 이 위젯이 사라지게 해줄 수 있어?</div>
+            <div class="mock-chat-bubble">
+              <strong>Antigravity</strong> 활성 창을 200ms 주기로 감시해 다른 앱으로 전환 시 <code>SW_HIDE</code>로 숨기고,
+              돌아오면 <code>SW_SHOWNOACTIVATE</code>로 키보드 포커스를 뺏지 않고 복귀시킵니다.
+            </div>
+          `;
+        } else if (app === "claude") {
+          mockTitleEl.textContent = "Claude — Claude Code Desktop";
+          mockBodyEl.innerHTML = `
+            <div class="mock-hint-banner" style="border-color:rgba(232,149,111,0.4); background:rgba(232,149,111,0.09); color:#ffedd5;">
+              ✓ 현재 <strong>Claude Code 창</strong>이 활성화되어 있습니다. 오른쪽 설정에서 <strong>Claude Code</strong> 위젯을 선택해 보세요.
+            </div>
+            <div class="mock-chat-bubble claude-user">모서리를 끌어서 위젯 크기도 조절할 수 있게 해줘.</div>
+            <div class="mock-chat-bubble">
+              <strong>Claude Code</strong> 위젯에 모서리 드래그 배율 조절(0.5x~1.6x)과 모니터 자동 추적,
+              <code>/usage</code> 스타일 사용량(%) 전환 기능을 적용했습니다.
+            </div>
+          `;
+        } else {
+          mockTitleEl.textContent = "Google Chrome — 문서 읽는 중";
+          mockBodyEl.innerHTML = `
+            <div class="mock-browser-bar">🔒 &nbsp; https://antigravity.google/docs/sidecars</div>
+            <div class="mock-hint-banner" style="border-color:rgba(148,163,184,0.35); background:rgba(148,163,184,0.08); color:#e2e8f0;">
+              💡 상단 탭에서 <strong>Antigravity 창</strong> 또는 <strong>Claude Code 창</strong>으로 돌아가거나, 오른쪽 하단 <strong>트레이</strong> 아이콘을 눌러 임시 확인해 보세요.
+            </div>
+            <div class="mock-chat-bubble" style="max-width:92%;">
+              다른 브라우저나 문서 작업 화면으로 전환했을 때 위젯이 화면 구석을 가리지 않고 자동으로 숨겨집니다.
+              다시 Antigravity나 Claude 창을 클릭하면 즉시 돌아옵니다.
+            </div>
+          `;
+        }
+
+        document.querySelectorAll(".win-tab").forEach((b) => {
+          b.classList.toggle("active", b.dataset.app === app);
+        });
+        document.querySelectorAll(".tb-app-pill").forEach((b) => {
+          b.classList.toggle("active", b.dataset.tb === app);
+        });
+      }
+
+      function renderTrayIcon() {
+        const isClaude = state.widget === "claude";
+        traySvgEl.innerHTML = isClaude
+          ? `<rect x="3" y="3" width="58" height="58" rx="14" fill="#181B24" stroke="#624C42" stroke-width="3"/>
+             <circle cx="32" cy="32" r="17" fill="none" stroke="#483730" stroke-width="6"/>
+             <path d="M 20 44 A 17 17 0 1 1 45 21" fill="none" stroke="#D97757" stroke-width="6" stroke-linecap="round"/>
+             <circle cx="32" cy="32" r="6" fill="#F0B48C"/>`
+          : `<rect x="3" y="3" width="58" height="58" rx="14" fill="#181B24" stroke="#424C62" stroke-width="3"/>
+             <circle cx="32" cy="32" r="17" fill="none" stroke="#303748" stroke-width="6"/>
+             <path d="M 20 44 A 17 17 0 1 1 48 26" fill="none" stroke="#34D399" stroke-width="6" stroke-linecap="round"/>
+             <circle cx="32" cy="32" r="6" fill="#60A5FA"/>`;
+        trayLabelEl.textContent = shouldHideForFocus() ? "트레이 (숨김 중 · 클릭해 보기)" : "트레이 (실행 중)";
+      }
+
+      function renderWidget() {
+        widgetEl.dataset.widget = state.widget;
+        widgetEl.dataset.theme = state.theme;
+        widgetEl.style.opacity = String(state.opacity);
+
+        const hidden = shouldHideForFocus();
+        widgetEl.classList.toggle("hidden-by-focus", hidden);
+        widgetEl.style.transform = hidden
+          ? `scale(${(state.scale * 0.95).toFixed(2)}) translateY(6px)`
+          : `scale(${state.scale.toFixed(2)})`;
+
+        if (hidden) {
+          toastEl.classList.add("show");
+          toastTextEl.textContent = state.manualHidden
+            ? "위젯을 트레이로 숨겼습니다. 하단 트레이 아이콘을 눌러 다시 표시할 수 있습니다."
+            : `다른 화면(${state.activeWindow === "browser" ? "Chrome" : state.activeWindow})으로 전환되어 위젯이 자동 숨김되었습니다.`;
+        } else {
+          toastEl.classList.remove("show");
+        }
+
+        const isClaude = state.widget === "claude";
+        const showUsed = isClaude && state.showUsed;
+
+        const displayVal = (rem) => showUsed ? (100 - rem) : rem;
+        const barFillPct = (rem) => showUsed ? (100 - rem) : rem;
+        const metricColor = (rem) => colorForPct(rem, state.theme);
+
+        const groups = getAntigravityGroups();
+        const activeGrp = groups[state.primaryGroup] || groups[0];
+
+        const worstRem = isClaude
+          ? Math.min(state.rem5h, state.remWeekly)
+          : Math.min(activeGrp.fiveHour.rem, activeGrp.weekly.rem);
+
+        const dotColor = state.fetching
+          ? (state.theme === "light" ? (isClaude ? "#c2410c" : "#2563eb") : (isClaude ? "#e8956f" : "#60a5fa"))
+          : metricColor(worstRem);
+
+        const spinChar = state.fetching ? SPINNER[state.spinIdx % SPINNER.length] : "↻";
+
+        if (!state.expanded) {
+          const titleText = isClaude ? "Claude" : activeGrp.shortName;
+          const b5 = isClaude ? { rem: state.rem5h, cd: state.cd5hSec } : activeGrp.fiveHour;
+          const bw = isClaude ? { rem: state.remWeekly, cd: state.cdWeeklySec } : activeGrp.weekly;
+          const col5 = metricColor(b5.rem);
+          const colW = metricColor(bw.rem);
+          const pctLabel5 = showUsed ? `${Math.round(displayVal(b5.rem))}%` : fmtPct(displayVal(b5.rem));
+          const pctLabelW = showUsed ? `${Math.round(displayVal(bw.rem))}%` : fmtPct(displayVal(bw.rem));
+
+          widgetEl.innerHTML = `
+            <div class="w-compact">
+              <div class="w-top">
+                <div class="w-brand">
+                  <span class="w-dot" style="color:${dotColor}">●</span>
+                  <button type="button" class="w-group-btn ${!isClaude ? "clickable" : ""}" id="wGroupCycle" title="${!isClaude ? "클릭하여 모델 그룹 전환 (Gemini ↔ Claude·GPT)" : "Claude Code"}">${titleText}</button>
+                </div>
+                <div class="w-ctrls">
+                  <button type="button" class="w-icon-btn" id="wRefreshBtn" title="지금 새로고침">${spinChar}</button>
+                  <button type="button" class="w-icon-btn" id="wExpandBtn" title="상세 모드로 펼치기">▾</button>
+                  <button type="button" class="w-icon-btn" id="wThemeQuickBtn" title="다크/라이트 전환">◐</button>
+                  <button type="button" class="w-icon-btn" id="wHideBtn" title="트레이로 숨기기">–</button>
+                </div>
+              </div>
+              <div class="w-compact-metrics">
+                <div>
+                  <div class="w-slot-hdr">
+                    <span class="w-slot-left">
+                      <span class="w-slot-title">5시간</span>
+                      <span class="w-slot-pct" style="color:${col5}">${pctLabel5}</span>
+                    </span>
+                    <span class="w-slot-cd">${fmtCountdown(b5.cd, true)}</span>
+                  </div>
+                  <div class="w-bar-track">
+                    <div class="w-bar-fill" style="width:${Math.max(4, barFillPct(b5.rem))}%; background:${col5};"></div>
+                  </div>
+                </div>
+                <div class="w-vdiv"></div>
+                <div>
+                  <div class="w-slot-hdr">
+                    <span class="w-slot-left">
+                      <span class="w-slot-title">주간</span>
+                      <span class="w-slot-pct" style="color:${colW}">${pctLabelW}</span>
+                    </span>
+                    <span class="w-slot-cd">${fmtCountdown(bw.cd, true)}</span>
+                  </div>
+                  <div class="w-bar-track">
+                    <div class="w-bar-fill" style="width:${Math.max(4, barFillPct(bw.rem))}%; background:${colW};"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        } else {
+          let cardsHtml = "";
+          if (!isClaude) {
+            cardsHtml = groups.map((g, idx) => {
+              const isPrimary = idx === state.primaryGroup;
+              const c5 = metricColor(g.fiveHour.rem);
+              const cw = metricColor(g.weekly.rem);
+              return `
+                <div class="w-card">
+                  <div class="w-card-hdr">
+                    <span class="w-card-name">${g.name}</span>
+                    ${isPrimary
+                      ? `<span class="w-pin-badge">미니 표시</span>`
+                      : `<button type="button" class="w-pin-btn" data-pin="${idx}">미니 고정</button>`
+                    }
+                  </div>
+                  <div class="w-card-summary">${g.summary}</div>
+                  <div class="w-bucket">
+                    <div class="w-bucket-top">
+                      <span class="w-bucket-lbl">5시간 한도</span>
+                      <span class="w-bucket-pct" style="color:${c5}">${fmtPct(g.fiveHour.rem)}</span>
+                    </div>
+                    <div class="w-bar-track"><div class="w-bar-fill" style="width:${Math.max(3, g.fiveHour.rem)}%; background:${c5};"></div></div>
+                    <div class="w-bucket-sub">
+                      <span class="w-bucket-cd">${fmtCountdown(g.fiveHour.cd, false)}</span>
+                      <span class="w-bucket-reset">${fmtResetLocal(g.fiveHour.cd)}</span>
+                    </div>
+                  </div>
+                  <div class="w-bucket">
+                    <div class="w-bucket-top">
+                      <span class="w-bucket-lbl">주간 한도</span>
+                      <span class="w-bucket-pct" style="color:${cw}">${fmtPct(g.weekly.rem)}</span>
+                    </div>
+                    <div class="w-bar-track"><div class="w-bar-fill" style="width:${Math.max(3, g.weekly.rem)}%; background:${cw};"></div></div>
+                    <div class="w-bucket-sub">
+                      <span class="w-bucket-cd">${fmtCountdown(g.weekly.cd, false)}</span>
+                      <span class="w-bucket-reset">${fmtResetLocal(g.weekly.cd)}</span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join("");
+          } else {
+            const claudeBuckets = [
+              { lbl: "5시간 한도", rem: state.rem5h, cd: state.cd5hSec },
+              { lbl: "주간 한도 (전체 모델)", rem: state.remWeekly, cd: state.cdWeeklySec },
+              { lbl: "주간 한도 (Sonnet)", rem: Math.min(100, state.remWeekly + 22), cd: state.cdSonnetSec },
+              { lbl: "주간 한도 (Opus)", rem: Math.min(100, state.remWeekly + 38), cd: state.cdSonnetSec + 3600 },
+            ];
+            cardsHtml = `
+              <div class="w-card">
+                <div class="w-card-hdr">
+                  <span class="w-card-name">Claude Max</span>
+                  <span class="w-pin-badge">${showUsed ? "사용량 기준" : "잔여량 기준"}</span>
+                </div>
+                ${claudeBuckets.map((b) => {
+                  const col = metricColor(b.rem);
+                  const pctStr = showUsed ? `${Math.round(100 - b.rem)}% 사용` : fmtPct(b.rem);
+                  return `
+                    <div class="w-bucket">
+                      <div class="w-bucket-top">
+                        <span class="w-bucket-lbl">${b.lbl}</span>
+                        <span class="w-bucket-pct" style="color:${col}">${pctStr}</span>
+                      </div>
+                      <div class="w-bar-track"><div class="w-bar-fill" style="width:${Math.max(3, barFillPct(b.rem))}%; background:${col};"></div></div>
+                      <div class="w-bucket-sub">
+                        <span class="w-bucket-cd">${fmtCountdown(b.cd, false)}</span>
+                        <span class="w-bucket-reset">${fmtResetLocal(b.cd)}</span>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            `;
+          }
+
+          const ageTxt = state.fetching
+            ? "갱신 중..."
+            : (state.lastRefreshSec < 5 ? "방금 갱신" : `${state.lastRefreshSec}초 전 갱신`);
+
+          widgetEl.innerHTML = `
+            <div class="w-expanded">
+              <div class="w-exp-header">
+                <div class="w-brand">
+                  <span class="w-dot" style="color:${dotColor}">●</span>
+                  <span class="w-exp-title">${isClaude ? "Claude Code 한도량" : "Antigravity 한도량"}</span>
+                </div>
+                <div class="w-ctrls">
+                  <button type="button" class="w-icon-btn" id="wRefreshBtn" title="지금 새로고침">${spinChar}</button>
+                  <button type="button" class="w-icon-btn" id="wExpandBtn" title="미니 모드로 접기">▴</button>
+                  <button type="button" class="w-icon-btn" id="wThemeQuickBtn" title="다크/라이트 전환">◐</button>
+                  <button type="button" class="w-icon-btn" id="wHideBtn" title="트레이로 숨기기">–</button>
+                </div>
+              </div>
+              ${cardsHtml}
+              <div class="w-footer">
+                <span>${ageTxt} · 2분마다 자동</span>
+                <span>더블클릭: 미니 전환</span>
+              </div>
+            </div>
+          `;
+        }
+
+        // Bind widget internal buttons (prevent drag start on buttons)
+        const bindBtn = (id, fn) => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.addEventListener("pointerdown", (e) => e.stopPropagation());
+          el.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+        };
+
+        bindBtn("wGroupCycle", () => {
+          if (state.widget === "antigravity") {
+            state.primaryGroup = (state.primaryGroup + 1) % 2;
+            renderAll();
+          }
+        });
+        bindBtn("wRefreshBtn", triggerFakeRefresh);
+        bindBtn("wExpandBtn", () => {
+          state.expanded = !state.expanded;
+          syncControlButtons();
+          renderAll();
+        });
+        bindBtn("wThemeQuickBtn", () => {
+          state.theme = state.theme === "dark" ? "light" : "dark";
+          syncControlButtons();
+          renderAll();
+        });
+        bindBtn("wHideBtn", () => {
+          state.manualHidden = true;
+          state.manualPeek = false;
+          renderAll();
+        });
+
+        widgetEl.querySelectorAll("[data-pin]").forEach((btn) => {
+          btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.primaryGroup = Number(btn.dataset.pin);
+            renderAll();
+          });
+        });
+
+        renderTrayIcon();
+      }
+
+      function triggerFakeRefresh() {
+        if (state.fetching) return;
+        state.fetching = true;
+        state.spinIdx = 0;
+        renderWidget();
+        const spinTimer = setInterval(() => {
+          state.spinIdx += 1;
+          renderWidget();
+        }, 160);
+        setTimeout(() => {
+          clearInterval(spinTimer);
+          state.fetching = false;
+          state.lastRefreshSec = 0;
+          renderWidget();
+        }, 900);
+      }
+
+      function syncControlButtons() {
+        document.querySelectorAll("#ctrlWidget button").forEach((b) => {
+          b.classList.toggle("active", b.dataset.val === state.widget);
+          b.classList.toggle("claude-accent", b.dataset.val === "claude" && state.widget === "claude");
+        });
+        document.querySelectorAll("#ctrlMode button").forEach((b) => {
+          b.classList.toggle("active", (b.dataset.val === "expanded") === state.expanded);
+        });
+        document.getElementById("valMode").textContent = state.expanded ? "상세" : "미니";
+
+        document.querySelectorAll("#ctrlTheme button").forEach((b) => {
+          b.classList.toggle("active", b.dataset.val === state.theme);
+        });
+        document.querySelectorAll("#ctrlOpacity button").forEach((b) => {
+          b.classList.toggle("active", Number(b.dataset.val) === state.opacity);
+        });
+        document.getElementById("valOpacity").textContent = `${Math.round(state.opacity * 100)}%`;
+        document.getElementById("rowShowUsed").style.display = state.widget === "claude" ? "flex" : "none";
+      }
+
+      function renderAll() {
+        renderMockWindow();
+        renderWidget();
+      }
+
+      // Wire active window switchers (top toolbar + taskbar pills)
+      function switchActiveWindow(app) {
+        state.activeWindow = app;
+        if (app === state.widget) {
+          state.manualPeek = false;
+        }
+        renderAll();
+      }
+
+      document.querySelectorAll(".win-tab").forEach((b) => {
+        b.addEventListener("click", () => switchActiveWindow(b.dataset.app));
+      });
+      document.querySelectorAll(".tb-app-pill").forEach((b) => {
+        b.addEventListener("click", () => switchActiveWindow(b.dataset.tb));
+      });
+
+      // Tray icon toggle / peek
+      document.getElementById("trayPeekBtn").addEventListener("click", () => {
+        if (shouldHideForFocus()) {
+          state.manualHidden = false;
+          if (state.activeWindow !== state.widget) {
+            state.manualPeek = true;
+          }
+        } else {
+          state.manualHidden = true;
+          state.manualPeek = false;
+        }
+        renderAll();
+      });
+
+      // Wire control buttons
+      document.querySelectorAll("#ctrlWidget button").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.widget = b.dataset.val;
+          state.activeWindow = b.dataset.val;
+          state.manualHidden = false;
+          state.manualPeek = false;
+          syncControlButtons();
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll("#ctrlMode button").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.expanded = b.dataset.val === "expanded";
+          syncControlButtons();
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll("#ctrlTheme button").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.theme = b.dataset.val;
+          syncControlButtons();
+          renderAll();
+        });
+      });
+
+      document.querySelectorAll("#ctrlOpacity button").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.opacity = Number(b.dataset.val);
+          syncControlButtons();
+          renderAll();
+        });
+      });
+
+      document.getElementById("slider5h").addEventListener("input", (e) => {
+        state.rem5h = Number(e.target.value);
+        document.getElementById("val5h").textContent = fmtPct(state.rem5h);
+        renderWidget();
+      });
+
+      document.getElementById("sliderWeekly").addEventListener("input", (e) => {
+        state.remWeekly = Number(e.target.value);
+        document.getElementById("valWeekly").textContent = fmtPct(state.remWeekly);
+        renderWidget();
+      });
+
+      document.getElementById("sliderScale").addEventListener("input", (e) => {
+        const pct = Number(e.target.value);
+        state.scale = pct / 100;
+        document.getElementById("valScale").textContent = `${pct}%`;
+        renderWidget();
+      });
+
+      document.getElementById("chkFocusHide").addEventListener("change", (e) => {
+        state.focusHide = e.target.checked;
+        state.manualPeek = false;
+        renderAll();
+      });
+
+      document.getElementById("chkShowUsed").addEventListener("change", (e) => {
+        state.showUsed = e.target.checked;
+        renderWidget();
+      });
+
+      // Double-click widget to toggle compact/expanded
+      widgetEl.addEventListener("dblclick", (e) => {
+        if (e.target.closest("button")) return;
+        state.expanded = !state.expanded;
+        syncControlButtons();
+        renderAll();
+      });
+
+      // Drag widget freely within desktop stage
+      let dragState = null;
+      widgetEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || e.target.closest("button")) return;
+        const cRect = canvasEl.getBoundingClientRect();
+        const wRect = widgetEl.getBoundingClientRect();
+        widgetEl.style.right = "auto";
+        widgetEl.style.bottom = "auto";
+        widgetEl.style.left = `${wRect.left - cRect.left}px`;
+        widgetEl.style.top = `${wRect.top - cRect.top}px`;
+        widgetEl.style.transformOrigin = "top left";
+        dragState = {
+          offsetX: e.clientX - wRect.left,
+          offsetY: e.clientY - wRect.top,
+          width: wRect.width,
+          height: wRect.height,
+        };
+        widgetEl.setPointerCapture(e.pointerId);
+      });
+
+      widgetEl.addEventListener("pointermove", (e) => {
+        if (!dragState) return;
+        const cRect = canvasEl.getBoundingClientRect();
+        const maxX = Math.max(8, cRect.width - dragState.width - 8);
+        const maxY = Math.max(8, cRect.height - dragState.height - 46);
+        const nx = Math.max(8, Math.min(maxX, e.clientX - cRect.left - dragState.offsetX));
+        const ny = Math.max(8, Math.min(maxY, e.clientY - cRect.top - dragState.offsetY));
+        widgetEl.style.left = `${nx}px`;
+        widgetEl.style.top = `${ny}px`;
+      });
+
+      widgetEl.addEventListener("pointerup", () => { dragState = null; });
+      widgetEl.addEventListener("pointercancel", () => { dragState = null; });
+
+      // Live 1-second ticker
+      setInterval(() => {
+        if (state.cd5hSec > 0) state.cd5hSec -= 1;
+        if (state.cdWeeklySec > 0) state.cdWeeklySec -= 1;
+        if (state.cdSonnetSec > 0) state.cdSonnetSec -= 1;
+        if (!state.fetching) state.lastRefreshSec += 1;
+        if (!shouldHideForFocus()) {
+          renderWidget();
+        }
+      }, 1000);
+
+      syncControlButtons();
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
