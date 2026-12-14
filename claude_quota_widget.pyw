@@ -103,7 +103,16 @@ DEFAULT_CONFIG = {
     "exit_with_claude": True,
     "follow_claude_monitor": True,
     "hide_when_inactive": True,
+    "ui_scale": 1.0,  # 귀퉁이를 끌어서 조절하는 위젯 크기 배율
 }
+
+# 귀퉁이 끌기로 조절할 수 있는 크기 배율 범위
+UI_SCALE_MIN = 0.5
+UI_SCALE_MAX = 1.6
+# 귀퉁이로 인식하는 범위 (화면 배율 100% 기준 픽셀)
+RESIZE_GRIP_PX = 14
+# 귀퉁이 위치별 크기 조절 커서
+RESIZE_CURSORS = {"nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw"}
 
 
 TH32CS_SNAPPROCESS = 0x00000002
@@ -541,6 +550,20 @@ class QuotaWidgetApp:
             self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
         except Exception:
             self.scale = 1.0
+        try:
+            self._px_per_pt = self.root.winfo_fpixels("1p")
+        except Exception:
+            self._px_per_pt = 96.0 / 72.0
+        try:
+            ui_scale = float(self.config_data.get("ui_scale", 1.0))
+        except (TypeError, ValueError):
+            ui_scale = 1.0
+        self.ui_scale = max(UI_SCALE_MIN, min(UI_SCALE_MAX, ui_scale))
+        # 귀퉁이 끌기 상태: (고정되는 반대쪽 귀퉁이, 고정점 x, y, 시작 배율, 시작 폭)
+        self._resize: Optional[Tuple[str, int, int, float, int]] = None
+        self._resize_target: Optional[float] = None
+        self._resize_job: Optional[str] = None
+        self._cursor_corner: Optional[str] = None
 
         self._setup_window()
         self._build_context_menu()
@@ -652,7 +675,7 @@ class QuotaWidgetApp:
 
     def _follow_claude_monitor(self) -> None:
         """Claude 창이 다른 모니터로 가면 위젯도 그 모니터로 따라감."""
-        if self._hidden or self._drag_origin or not self.config_data.get("follow_claude_monitor", True):
+        if self._hidden or self._drag_origin or self._resize or not self.config_data.get("follow_claude_monitor", True):
             return
         hwnd = find_claude_window()
         if not hwnd:
@@ -669,6 +692,9 @@ class QuotaWidgetApp:
         self._save_config()
 
     def _keep_in_bounds_after_resize(self) -> None:
+        if self._resize:  # 귀퉁이를 끄는 중에는 고정점 기준으로만 배치
+            self._place_at_anchor()
+            return
         self.root.update_idletasks()
         w = self.root.winfo_reqwidth()
         h = self.root.winfo_reqheight()
@@ -692,14 +718,111 @@ class QuotaWidgetApp:
         widget.bind("<B1-Motion>", self._on_drag_move, add="+")
         widget.bind("<ButtonRelease-1>", self._on_drag_end, add="+")
         widget.bind("<Button-3>", self._show_tk_menu, add="+")
+        widget.bind("<Motion>", self._on_pointer_motion, add="+")
+        widget.bind("<Leave>", self._on_pointer_leave, add="+")
         if allow_dblclick_toggle:
             widget.bind("<Double-Button-1>", lambda _e: self.toggle_expanded(), add="+")
 
+    # ---- 귀퉁이 끌어서 크기 조절 ----
+
+    def _corner_at(self, x_root: int, y_root: int) -> Optional[str]:
+        """마우스가 위젯 네 귀퉁이 중 하나 위에 있으면 'nw'/'ne'/'sw'/'se', 아니면 None."""
+        left, top = self.root.winfo_rootx(), self.root.winfo_rooty()
+        right, bottom = left + self.root.winfo_width(), top + self.root.winfo_height()
+        grip = max(8, int(round(RESIZE_GRIP_PX * self.scale)))
+        vert = "n" if y_root - top < grip else ("s" if bottom - y_root < grip else "")
+        horiz = "w" if x_root - left < grip else ("e" if right - x_root < grip else "")
+        return vert + horiz if vert and horiz else None
+
+    def _set_cursor_corner(self, corner: Optional[str]) -> None:
+        if corner == self._cursor_corner:
+            return
+        self._cursor_corner = corner
+        try:
+            self.root.configure(cursor=RESIZE_CURSORS.get(corner, "") if corner else "")
+        except tk.TclError:
+            pass
+
+    def _on_pointer_motion(self, event: tk.Event) -> None:
+        if self._resize or self._drag_origin:
+            return
+        self._set_cursor_corner(self._corner_at(event.x_root, event.y_root))
+
+    def _on_pointer_leave(self, _event: tk.Event) -> None:
+        if not self._resize:
+            self._set_cursor_corner(None)
+
+    @staticmethod
+    def _left_button_down() -> bool:
+        """실제 마우스 왼쪽 버튼이 눌려 있는지 (좌우 버튼을 바꾼 설정도 반영)."""
+        u32 = ctypes.windll.user32
+        vk = 0x02 if u32.GetSystemMetrics(23) else 0x01  # SM_SWAPBUTTON → VK_RBUTTON / VK_LBUTTON
+        return bool(u32.GetAsyncKeyState(vk) & 0x8000)
+
+    def _start_resize(self, corner: str) -> None:
+        left, top = self.root.winfo_rootx(), self.root.winfo_rooty()
+        w, h = self.root.winfo_width(), self.root.winfo_height()
+        # 끄는 귀퉁이의 반대쪽 귀퉁이를 고정점으로 둠
+        ax = left + w if "w" in corner else left
+        ay = top + h if "n" in corner else top
+        self._resize = (corner, ax, ay, self.ui_scale, max(1, w))
+        self._set_cursor_corner(corner)
+        self._resize_poll()
+
+    def _resize_poll(self) -> None:
+        """마우스 위치를 직접 읽어 크기를 바꿈 (다시 그릴 때 위젯이 새로 만들어져도 끊기지 않음)."""
+        if not self._resize or self._quitting:
+            return
+        corner, ax, ay, s0, w0 = self._resize
+        if not self._left_button_down():
+            self._finish_resize()
+            return
+        px, _py = self.root.winfo_pointerxy()
+        new_w = (ax - px) if "w" in corner else (px - ax)
+        target = s0 * new_w / w0
+        target = round(max(UI_SCALE_MIN, min(UI_SCALE_MAX, target)) / 0.02) * 0.02
+        if abs(target - self.ui_scale) >= 0.015:
+            self._apply_ui_scale(target)
+        self._resize_job = self.root.after(30, self._resize_poll)
+
+    def _apply_ui_scale(self, scale: float) -> None:
+        self.ui_scale = scale
+        self._render_layout()
+        self._place_at_anchor()
+
+    def _place_at_anchor(self) -> None:
+        """크기가 바뀐 뒤에도 반대쪽 귀퉁이가 제자리에 있도록 위치를 맞춤."""
+        if not self._resize:
+            return
+        corner, ax, ay, _s0, _w0 = self._resize
+        self.root.update_idletasks()
+        w, h = self.root.winfo_reqwidth(), self.root.winfo_reqheight()
+        x = ax - w if "w" in corner else ax
+        y = ay - h if "n" in corner else ay
+        self.root.geometry(f"+{x}+{y}")
+
+    def _finish_resize(self) -> None:
+        self._resize_job = None
+        self._resize = None
+        self._set_cursor_corner(None)
+        self.config_data["ui_scale"] = round(self.ui_scale, 2)
+        self.config_data["x"] = self.root.winfo_x()
+        self.config_data["y"] = self.root.winfo_y()
+        self._save_config()
+        self._keep_in_bounds_after_resize()
+
     def _on_drag_start(self, event: tk.Event) -> None:
+        if self._resize:
+            return
+        corner = self._corner_at(event.x_root, event.y_root)
+        if corner:
+            self._drag_origin = None
+            self._start_resize(corner)
+            return
         self._drag_origin = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
 
     def _on_drag_move(self, event: tk.Event) -> None:
-        if not self._drag_origin:
+        if not self._drag_origin or self._resize:
             return
         nx = event.x_root - self._drag_origin[0]
         ny = event.y_root - self._drag_origin[1]
@@ -847,6 +970,17 @@ class QuotaWidgetApp:
         self.config_data["exit_with_claude"] = not bool(self.config_data.get("exit_with_claude", True))
         self._last_seen_claude_ts = datetime.now(timezone.utc).timestamp()
         self._save_config()
+
+    def _px(self, n: int) -> int:
+        """여백·크기(픽셀)에 위젯 크기 배율을 곱한 값. 0은 0으로 둠."""
+        if n <= 0:
+            return 0
+        return max(1, int(round(n * self.ui_scale)))
+
+    def _font(self, family: str, pt: int, *style: str) -> tuple:
+        """포인트 크기에 위젯 크기 배율을 곱한 글꼴 (픽셀 단위라 배율이 촘촘하게 반영됨)."""
+        px = max(7, int(round(pt * self._px_per_pt * self.ui_scale)))
+        return (family, -px, *style)
 
     def pct_text(self, bucket: Optional[QuotaBucket]) -> str:
         """남은 양(기본) 또는 사용량 % 문자열."""
@@ -1024,11 +1158,11 @@ class QuotaWidgetApp:
         lbl = tk.Label(
             parent,
             text=text,
-            font=(self.font_num, font_size),
+            font=self._font(self.font_num, font_size),
             fg=p["subtext"],
             bg=parent.cget("bg"),
-            padx=padx,
-            pady=pady,
+            padx=self._px(padx),
+            pady=self._px(pady),
             cursor="hand2",
         )
         lbl.bind("<Enter>", lambda _e: lbl.configure(fg=p["text"], bg=p["btn_hover"]))
@@ -1055,7 +1189,7 @@ class QuotaWidgetApp:
 
     def _render_compact(self) -> None:
         p = self.palette
-        container = tk.Frame(self.body, bg=p["bg"], padx=10, pady=7)
+        container = tk.Frame(self.body, bg=p["bg"], padx=self._px(10), pady=self._px(7))
         container.pack(fill="both", expand=True)
         self._bind_drag(container)
 
@@ -1067,11 +1201,11 @@ class QuotaWidgetApp:
         self._status_dot = tk.Label(
             top,
             text="●",
-            font=(self.font_num, 8),
+            font=self._font(self.font_num, 8),
             fg=p["ok"],
             bg=p["bg"],
         )
-        self._status_dot.pack(side="left", padx=(0, 4))
+        self._status_dot.pack(side="left", padx=(self._px(0), self._px(4)))
         self._bind_drag(self._status_dot)
 
         group = self._get_primary_group()
@@ -1080,7 +1214,7 @@ class QuotaWidgetApp:
         grp_lbl = tk.Label(
             top,
             text=f"{grp_title}  ·  {kind}",
-            font=(self.font_num, 9, "bold"),
+            font=self._font(self.font_num, 9, "bold"),
             fg=p["text"],
             bg=p["bg"],
         )
@@ -1105,7 +1239,7 @@ class QuotaWidgetApp:
         hide_btn.pack(side="left")
 
         # Metrics row: 5-hour | Weekly side-by-side
-        metrics = tk.Frame(container, bg=p["bg"], pady=4)
+        metrics = tk.Frame(container, bg=p["bg"], pady=self._px(4))
         metrics.pack(fill="x")
         self._bind_drag(metrics)
 
@@ -1114,7 +1248,7 @@ class QuotaWidgetApp:
             lbl = tk.Label(
                 metrics,
                 text=msg,
-                font=(self.font_ui, 8),
+                font=self._font(self.font_ui, 8),
                 fg=p["danger"] if self.last_error else p["subtext"],
                 bg=p["bg"],
             )
@@ -1122,11 +1256,11 @@ class QuotaWidgetApp:
             self._bind_drag(lbl)
             return
 
-        self._render_compact_slot(metrics, "5시간", group.five_hour, side="left", padx=(0, 10))
-        sep = tk.Frame(metrics, bg=p["divider"], width=1, height=30)
-        sep.pack(side="left", fill="y", padx=(0, 10), pady=2)
+        self._render_compact_slot(metrics, "5시간", group.five_hour, side="left", padx=(self._px(0), self._px(10)))
+        sep = tk.Frame(metrics, bg=p["divider"], width=1, height=self._px(30))
+        sep.pack(side="left", fill="y", padx=(self._px(0), self._px(10)), pady=self._px(2))
         self._bind_drag(sep)
-        self._render_compact_slot(metrics, "주간", group.weekly, side="left", padx=(0, 0))
+        self._render_compact_slot(metrics, "주간", group.weekly, side="left", padx=(self._px(0), self._px(0)))
 
     def _render_compact_slot(
         self,
@@ -1145,7 +1279,7 @@ class QuotaWidgetApp:
         hdr.pack(fill="x")
         self._bind_drag(hdr)
 
-        t_lbl = tk.Label(hdr, text=title, font=(self.font_ui, 8), fg=p["subtext"], bg=p["bg"])
+        t_lbl = tk.Label(hdr, text=title, font=self._font(self.font_ui, 8), fg=p["subtext"], bg=p["bg"])
         t_lbl.pack(side="left")
         self._bind_drag(t_lbl)
 
@@ -1153,14 +1287,14 @@ class QuotaWidgetApp:
         pct_text = self.pct_text(bucket)
         col = quota_color(frac, p) if bucket else p["muted"]
 
-        pct_lbl = tk.Label(hdr, text=pct_text, font=(self.font_num, 10, "bold"), fg=col, bg=p["bg"])
-        pct_lbl.pack(side="left", padx=(5, 6))
+        pct_lbl = tk.Label(hdr, text=pct_text, font=self._font(self.font_num, 10, "bold"), fg=col, bg=p["bg"])
+        pct_lbl.pack(side="left", padx=(self._px(5), self._px(6)))
         self._bind_drag(pct_lbl)
 
         cd_lbl = tk.Label(
             hdr,
             text=format_countdown(bucket.reset_time, compact=True) if bucket else "",
-            font=(self.font_num, 8),
+            font=self._font(self.font_num, 8),
             fg=p["muted"],
             bg=p["bg"],
         )
@@ -1168,10 +1302,10 @@ class QuotaWidgetApp:
         self._bind_drag(cd_lbl)
         self._dynamic_labels.append(("compact", cd_lbl, bucket))
 
-        bar_w = int(round(136 * self.scale))
-        bar_h = max(6, int(round(6 * self.scale)))
+        bar_w = int(round(136 * self.scale * self.ui_scale))
+        bar_h = max(3, int(round(6 * self.scale * self.ui_scale)))
         bar = tk.Canvas(slot, width=bar_w, height=bar_h, highlightthickness=0, bd=0, bg=p["bg"])
-        bar.pack(fill="x", pady=(3, 0))
+        bar.pack(fill="x", pady=(self._px(3), self._px(0)))
         draw_rounded_bar(bar, bar_w, bar_h, self.bar_fraction(bucket), p["track"], col, p["bg"])
         self._bind_drag(bar)
 
@@ -1184,23 +1318,23 @@ class QuotaWidgetApp:
 
     def _render_expanded(self) -> None:
         p = self.palette
-        wrap = tk.Frame(self.body, bg=p["bg"], padx=13, pady=11)
+        wrap = tk.Frame(self.body, bg=p["bg"], padx=self._px(13), pady=self._px(11))
         wrap.pack(fill="both", expand=True)
         self._bind_drag(wrap, allow_dblclick_toggle=False)
 
         # Header
         header = tk.Frame(wrap, bg=p["bg"])
-        header.pack(fill="x", pady=(0, 8))
+        header.pack(fill="x", pady=(self._px(0), self._px(8)))
         self._bind_drag(header)
 
-        self._status_dot = tk.Label(header, text="●", font=(self.font_num, 9), fg=p["ok"], bg=p["bg"])
-        self._status_dot.pack(side="left", padx=(0, 6))
+        self._status_dot = tk.Label(header, text="●", font=self._font(self.font_num, 9), fg=p["ok"], bg=p["bg"])
+        self._status_dot.pack(side="left", padx=(self._px(0), self._px(6)))
         self._bind_drag(self._status_dot)
 
         title = tk.Label(
             header,
             text="Claude Code 한도량",
-            font=(self.font_ui, 10, "bold"),
+            font=self._font(self.font_ui, 10, "bold"),
             fg=p["text"],
             bg=p["bg"],
         )
@@ -1225,16 +1359,16 @@ class QuotaWidgetApp:
 
         # Content cards
         if not self.snapshot or not self.snapshot.groups:
-            card = tk.Frame(wrap, bg=p["card"], padx=12, pady=14, highlightbackground=p["border"], highlightthickness=1)
-            card.pack(fill="x", pady=(0, 8))
+            card = tk.Frame(wrap, bg=p["card"], padx=self._px(12), pady=self._px(14), highlightbackground=p["border"], highlightthickness=1)
+            card.pack(fill="x", pady=(self._px(0), self._px(8)))
             msg = self.last_error if self.last_error else "실시간 한도 정보를 불러오는 중..."
             tk.Label(
                 card,
                 text=msg,
-                font=(self.font_ui, 9),
+                font=self._font(self.font_ui, 9),
                 fg=p["danger"] if self.last_error else p["subtext"],
                 bg=p["card"],
-                wraplength=280,
+                wraplength=self._px(280),
                 justify="left",
             ).pack(anchor="w")
         else:
@@ -1246,23 +1380,23 @@ class QuotaWidgetApp:
             err_lbl = tk.Label(
                 wrap,
                 text=f"⚠ 최근 갱신 실패: {self.last_error}",
-                font=(self.font_ui, 8),
+                font=self._font(self.font_ui, 8),
                 fg=p["warn"],
                 bg=p["bg"],
-                wraplength=296,
+                wraplength=self._px(296),
                 justify="left",
             )
-            err_lbl.pack(fill="x", pady=(0, 4))
+            err_lbl.pack(fill="x", pady=(self._px(0), self._px(4)))
 
         # Footer
         footer = tk.Frame(wrap, bg=p["bg"])
-        footer.pack(fill="x", pady=(2, 0))
+        footer.pack(fill="x", pady=(self._px(2), self._px(0)))
         self._bind_drag(footer)
 
         self._footer_status = tk.Label(
             footer,
             text="",
-            font=(self.font_ui, 8),
+            font=self._font(self.font_ui, 8),
             fg=p["muted"],
             bg=p["bg"],
         )
@@ -1272,7 +1406,7 @@ class QuotaWidgetApp:
         hint = tk.Label(
             footer,
             text="우클릭: 설정",
-            font=(self.font_ui, 8),
+            font=self._font(self.font_ui, 8),
             fg=p["muted"],
             bg=p["bg"],
         )
@@ -1284,12 +1418,12 @@ class QuotaWidgetApp:
         card = tk.Frame(
             parent,
             bg=p["card"],
-            padx=11,
-            pady=9,
+            padx=self._px(11),
+            pady=self._px(9),
             highlightbackground=p["divider"],
             highlightthickness=1,
         )
-        card.pack(fill="x", pady=(0, bottom_pad))
+        card.pack(fill="x", pady=(self._px(0), self._px(bottom_pad)))
         self._bind_drag(card, allow_dblclick_toggle=False)
 
         # Group title row
@@ -1300,7 +1434,7 @@ class QuotaWidgetApp:
         name_lbl = tk.Label(
             g_hdr,
             text=group.name,
-            font=(self.font_num, 9, "bold"),
+            font=self._font(self.font_num, 9, "bold"),
             fg=p["text"],
             bg=p["card"],
         )
@@ -1308,8 +1442,8 @@ class QuotaWidgetApp:
         self._bind_drag(name_lbl, allow_dblclick_toggle=False)
 
         kind = "사용량 기준" if self.config_data.get("show_used", False) else "남은 양 기준"
-        tk.Label(g_hdr, text=kind, font=(self.font_ui, 7), fg=p["accent"], bg=p["btn_bg"], padx=5, pady=1).pack(side="right")
-        tk.Frame(card, bg=p["card"], height=6).pack(fill="x")
+        tk.Label(g_hdr, text=kind, font=self._font(self.font_ui, 7), fg=p["accent"], bg=p["btn_bg"], padx=self._px(5), pady=self._px(1)).pack(side="right")
+        tk.Frame(card, bg=p["card"], height=self._px(6)).pack(fill="x")
 
         # Render 5h first, then weekly
         ordered: List[Tuple[str, QuotaBucket]] = []
@@ -1327,28 +1461,28 @@ class QuotaWidgetApp:
     def _render_bucket_row(self, parent: tk.Widget, label_ko: str, bucket: QuotaBucket, top_pad: int) -> None:
         p = self.palette
         row = tk.Frame(parent, bg=p["card"])
-        row.pack(fill="x", pady=(top_pad, 0))
+        row.pack(fill="x", pady=(self._px(top_pad), self._px(0)))
         self._bind_drag(row, allow_dblclick_toggle=False)
 
         top_line = tk.Frame(row, bg=p["card"])
         top_line.pack(fill="x")
         self._bind_drag(top_line, allow_dblclick_toggle=False)
 
-        tk.Label(top_line, text=label_ko, font=(self.font_ui, 8, "bold"), fg=p["subtext"], bg=p["card"]).pack(side="left")
+        tk.Label(top_line, text=label_ko, font=self._font(self.font_ui, 8, "bold"), fg=p["subtext"], bg=p["card"]).pack(side="left")
 
         col = quota_color(bucket.remaining_fraction, p)
         tk.Label(
             top_line,
             text=self.pct_text(bucket),
-            font=(self.font_num, 10, "bold"),
+            font=self._font(self.font_num, 10, "bold"),
             fg=col,
             bg=p["card"],
         ).pack(side="right")
 
-        bar_w = int(round(286 * self.scale))
-        bar_h = max(8, int(round(8 * self.scale)))
+        bar_w = int(round(286 * self.scale * self.ui_scale))
+        bar_h = max(4, int(round(8 * self.scale * self.ui_scale)))
         bar = tk.Canvas(row, width=bar_w, height=bar_h, highlightthickness=0, bd=0, bg=p["card"])
-        bar.pack(fill="x", pady=(4, 3))
+        bar.pack(fill="x", pady=(self._px(4), self._px(3)))
         draw_rounded_bar(bar, bar_w, bar_h, self.bar_fraction(bucket), p["track"], col, p["card"])
         self._bind_drag(bar, allow_dblclick_toggle=False)
 
@@ -1359,7 +1493,7 @@ class QuotaWidgetApp:
         cd_lbl = tk.Label(
             sub,
             text=format_countdown(bucket.reset_time, compact=False),
-            font=(self.font_ui, 8),
+            font=self._font(self.font_ui, 8),
             fg=p["subtext"],
             bg=p["card"],
         )
@@ -1369,7 +1503,7 @@ class QuotaWidgetApp:
         tk.Label(
             sub,
             text=format_reset_local(bucket.reset_time),
-            font=(self.font_ui, 8),
+            font=self._font(self.font_ui, 8),
             fg=p["muted"],
             bg=p["card"],
         ).pack(side="right")

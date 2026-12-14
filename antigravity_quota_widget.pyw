@@ -371,7 +371,17 @@ def startup_vbs_path() -> Path:
 
 
 def is_startup_enabled() -> bool:
-    return startup_vbs_path().is_file()
+    p = startup_vbs_path()
+    if not p.is_file():
+        return False
+    for enc in ("utf-16", "utf-8"):
+        try:
+            text = p.read_text(encoding=enc)
+            if "antigravity_quota_widget.pyw" in text.lower():
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def wake_existing_instance() -> None:
@@ -596,6 +606,10 @@ class QuotaWidgetApp:
         self._build_context_menu()
         self._render_layout()
         self._restore_position()
+
+        # Clean up disabled/stale startup stub when running in Sidecar mode
+        if sidecar_mode and startup_vbs_path().is_file() and not is_startup_enabled():
+            set_startup_enabled(False)
 
         # Startup visibility:
         # - Sidecar mode: stay visible right away while Antigravity finishes opening
